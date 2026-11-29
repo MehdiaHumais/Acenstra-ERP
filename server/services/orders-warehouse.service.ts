@@ -907,6 +907,42 @@ export function deleteOrder(
   withTransaction(() => {
     const now = new Date().toISOString();
 
+    // Pick waves, pick tasks and packing records have RESTRICT/NO ACTION
+    // foreign keys to sales_orders. They are not sales order lines, so the
+    // line deletion below does not remove them and the order delete fails
+    // with a generic 500. Remove the dependent rows explicitly, starting
+    // with packing items because they also reference pick tasks.
+    const waveIds = (
+      db.prepare(`SELECT DISTINCT wave_id FROM pick_wave_orders WHERE order_id = ?`).all(order.id) as Array<{ wave_id: string }>
+    ).map((row) => row.wave_id);
+    // Postgres returns COUNT() as a string; normalise before using it.
+    const pickTaskCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM pick_tasks WHERE order_id = ?`).get(order.id) as { c: number | string })?.c || 0);
+    const waveOrderCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM pick_wave_orders WHERE order_id = ?`).get(order.id) as { c: number | string })?.c || 0);
+
+    db.prepare(`
+      DELETE FROM packing_record_items
+      WHERE packing_id IN (SELECT id FROM packing_records WHERE order_id = ?)
+         OR pick_task_id IN (SELECT id FROM pick_tasks WHERE order_id = ?)
+    `).run(order.id, order.id);
+    db.prepare(`DELETE FROM packing_records WHERE order_id = ?`).run(order.id);
+    db.prepare(`DELETE FROM pick_tasks WHERE order_id = ?`).run(order.id);
+    db.prepare(`DELETE FROM pick_wave_orders WHERE order_id = ?`).run(order.id);
+
+    // Keep waves that still contain other orders/tasks; remove only the ones
+    // that became empty after this order was deleted.
+    for (const waveId of waveIds) {
+      const remaining = (
+        db.prepare(`
+          SELECT
+            (SELECT COUNT(*) FROM pick_wave_orders WHERE wave_id = ?) AS orders,
+            (SELECT COUNT(*) FROM pick_tasks WHERE wave_id = ?) AS tasks
+        `).get(waveId, waveId) as { orders: number | string; tasks: number | string }
+      );
+      if (!Number(remaining.orders) && !Number(remaining.tasks)) {
+        db.prepare(`DELETE FROM pick_waves WHERE id = ?`).run(waveId);
+      }
+    }
+
     if (order.status !== "dispatched" && order.status !== "delivered" && order.status !== "cancelled") {
       const lines = db
         .prepare(`SELECT batch_id, cases_allocated FROM sales_order_lines WHERE order_id = ?`)
@@ -945,7 +981,9 @@ export function deleteOrder(
         order_number: order.order_number,
         customer: order.customer,
         status: order.status,
-        total_cents: order.total_cents
+        total_cents: order.total_cents,
+        pick_task_count: pickTaskCount,
+        pick_wave_order_count: waveOrderCount
       },
       after: { deleted: true }
     });

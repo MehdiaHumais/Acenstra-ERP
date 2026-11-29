@@ -94,30 +94,30 @@ export function ManagementAiWorkbench() {
         fetch("/api/v1/management/ai/actions"),
       ]);
 
-      if (kpisRes.ok) {
-        const data = await kpisRes.json();
-        setKpis(data.kpis);
-      }
-      if (biRes.ok) {
-        const data = await biRes.json();
-        setBiReport(data.report);
-      }
-      if (foreRes.ok) {
-        const data = await foreRes.json();
-        setForecasts(data.forecasts || []);
-      }
-      if (anomRes.ok) {
-        const data = await anomRes.json();
-        setAnomalies(data.anomalies || []);
-      }
-      if (replenRes.ok) {
-        const data = await replenRes.json();
-        setReplenishments(data.suggestions || []);
-      }
-      if (actRes.ok) {
-        const data = await actRes.json();
-        setAiActions(data.actions || []);
-      }
+      const failures: string[] = [];
+      const readJson = async (res: Response, label: string) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const message = data?.error?.message || data?.message || `request failed (${res.status})`;
+          failures.push(`${label}: ${message}`);
+        }
+        return data;
+      };
+
+      const kpisData = await readJson(kpisRes, "CEO dashboard");
+      if (kpisRes.ok) setKpis(kpisData.kpis ?? null);
+      const biData = await readJson(biRes, "BI report");
+      if (biRes.ok) setBiReport(biData.report ?? null);
+      const foreData = await readJson(foreRes, "Demand forecasts");
+      if (foreRes.ok) setForecasts(foreData.forecasts || []);
+      const anomData = await readJson(anomRes, "Anomalies");
+      if (anomRes.ok) setAnomalies(anomData.anomalies || []);
+      const replenData = await readJson(replenRes, "Replenishment");
+      if (replenRes.ok) setReplenishments(replenData.suggestions || []);
+      const actData = await readJson(actRes, "AI actions");
+      if (actRes.ok) setAiActions(actData.actions || []);
+
+      if (failures.length) setError(failures.join(" • "));
     } catch (err: any) {
       setError(err.message || "Failed to load management & AI records");
     } finally {
@@ -282,6 +282,25 @@ export function ManagementAiWorkbench() {
           </Can>
         </div>
       </div>
+
+      {error && !loading && (
+        <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="flex-1">
+            <p className="font-medium">Some Executive &amp; AI data could not be loaded.</p>
+            <p className="text-xs">{error}</p>
+          </div>
+          <button
+            onClick={() => {
+              setRefreshing(true);
+              loadData();
+            }}
+            className="text-xs font-medium underline underline-offset-2"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 border-b pb-2">
@@ -648,6 +667,26 @@ export function ManagementAiWorkbench() {
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {activeTab === "kpis" && !kpis && (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-10 text-center">
+              <AlertTriangle className="h-6 w-6 text-muted-foreground" />
+              <p className="text-sm font-medium">CEO KPIs are not available right now.</p>
+              <p className="text-xs text-muted-foreground">
+                {error || "The dashboard request did not return data. Check your access or retry."}
+              </p>
+              <button
+                onClick={() => {
+                  setRefreshing(true);
+                  loadData();
+                }}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </button>
             </div>
           )}
 

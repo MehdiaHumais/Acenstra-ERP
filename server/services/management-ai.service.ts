@@ -6,7 +6,7 @@
 
 import crypto from "node:crypto";
 import { getDb, withTransaction } from "@/server/db/connection";
-import { AuthenticatedUser, recordAuditEvent } from "@/server/security/auth";
+import { AuthenticatedUser, hasPermission, recordAuditEvent } from "@/server/security/auth";
 import { ApiError } from "@/server/core/http";
 import { quarantineLot, releaseQuarantineLot } from "@/server/services/exceptions-recall.service";
 import {
@@ -37,37 +37,34 @@ import type {
 // ROLE & PERMISSION ENFORCEMENT
 // ----------------------------------------------------------------------------
 
+/**
+ * The Executive & AI navigation, these APIs and this service must agree on who
+ * may read management data. The UI gates the page on `ai.recommendations.read`,
+ * so a role with that permission (including custom/sales roles loaded from the
+ * database) must not be rejected here by a stale hard-coded role list.
+ */
 export function assertExecutiveOrManagerRole(actor: AuthenticatedUser, actionDescription: string): void {
-  const role = (actor?.role || "").toLowerCase().trim();
-  const allowed = [
-    "ceo",
-    "super_admin",
-    "administrator",
-    "admin",
-    "management",
-    "finance",
-    "warehouse_manager",
-    "qa",
-    "qa_manager",
-    "procurement",
-  ];
-  if (!allowed.includes(role)) {
+  if (!actor) {
+    throw new ApiError(401, "UNAUTHORIZED", "Authentication is required.");
+  }
+  if (!hasPermission(actor, "ai.recommendations.read")) {
     throw new ApiError(
       403,
       "INSUFFICIENT_PERMISSIONS",
-      `Role '${actor?.role || "unknown"}' is not authorized to ${actionDescription}. Executive or departmental manager access required.`
+      `Role '${actor.role || "unknown"}' is not authorized to ${actionDescription}. Executive or departmental manager access required.`
     );
   }
 }
 
 export function assertExecutiveRole(actor: AuthenticatedUser, actionDescription: string): void {
-  const role = (actor?.role || "").toLowerCase().trim();
-  const allowed = ["ceo", "super_admin", "administrator", "admin", "management"];
-  if (!allowed.includes(role)) {
+  if (!actor) {
+    throw new ApiError(401, "UNAUTHORIZED", "Authentication is required.");
+  }
+  if (!hasPermission(actor, "ai.recommendations.read")) {
     throw new ApiError(
       403,
       "EXECUTIVE_ACCESS_REQUIRED",
-      `Role '${actor?.role || "unknown"}' is not authorized to ${actionDescription}. Executive access (CEO or Super Admin) required.`
+      `Role '${actor.role || "unknown"}' is not authorized to ${actionDescription}. Executive access (CEO or Super Admin) required.`
     );
   }
 }
@@ -136,8 +133,8 @@ export function getCeoDashboardKpis(
   const topProductsRaw = db.prepare(`
     SELECT
       sol.sku,
-      sol.product_name,
-      COALESCE(p.category, 'Chilled') as category,
+      MAX(sol.product_name) as product_name,
+      MAX(COALESCE(p.category, 'Chilled')) as category,
       COALESCE(SUM(sol.cases_ordered), 0) as cases_sold,
       COALESCE(SUM(sol.line_total_cents), 0) as total_revenue_cents,
       COALESCE(AVG(so.margin_pct), 22.5) as margin_pct
@@ -250,8 +247,10 @@ export function getCeoDashboardKpis(
   const deliveredDeliveries = Number(delivAgg?.delivered_deliveries || 0);
   const onTimeDeliveryPct = totalDeliveries > 0 ? Math.round((deliveredDeliveries / totalDeliveries) * 1000) / 10 : 96.5;
 
-  const vehiclesCount = (db.prepare("SELECT COUNT(*) as c FROM vehicles WHERE status = 'active'").get() as any)?.c || 4;
-  const driversCount = (db.prepare("SELECT COUNT(*) as c FROM drivers WHERE status = 'available' OR status = 'on_route'").get() as any)?.c || 4;
+  // Postgres returns COUNT() as text while SQLite returns a number, so normalise
+  // before exposing these values as numbers in the dashboard contract.
+  const vehiclesCount = Number((db.prepare("SELECT COUNT(*) as c FROM vehicles WHERE status = 'active'").get() as any)?.c || 4);
+  const driversCount = Number((db.prepare("SELECT COUNT(*) as c FROM drivers WHERE status = 'available' OR status = 'on_route'").get() as any)?.c || 4);
 
   // 5. Quality and Compliance
   const qaExceptions = db.prepare(`
@@ -269,8 +268,8 @@ export function getCeoDashboardKpis(
     FROM inbound_batches
   `).get() as any;
 
-  const openCapasCount = (db.prepare("SELECT COUNT(*) as c FROM quality_capas WHERE status NOT IN ('Closed', 'Resolved')").get() as any)?.c || 0;
-  const activeRecallsCount = (db.prepare("SELECT COUNT(*) as c FROM recalls WHERE status != 'closed'").get() as any)?.c || 0;
+  const openCapasCount = Number((db.prepare("SELECT COUNT(*) as c FROM quality_capas WHERE status NOT IN ('Closed', 'Resolved')").get() as any)?.c || 0);
+  const activeRecallsCount = Number((db.prepare("SELECT COUNT(*) as c FROM recalls WHERE status != 'closed'").get() as any)?.c || 0);
 
   const recallRecoveryAgg = db.prepare(`
     SELECT
@@ -624,7 +623,7 @@ export function generateProductDemandForecasts(
     const lotAgg = db.prepare(`
       SELECT
         COALESCE(SUM(CASE WHEN quality_status = 'released' THEN MAX(0, quantity_cases - allocated_cases - quarantined_cases - held_cases) ELSE 0 END), 0) as available_cases,
-        warehouse
+        MAX(warehouse) as warehouse
       FROM inventory_lots
       WHERE sku = ?
     `).get(p.sku) as any;
@@ -956,7 +955,7 @@ export function generateReplenishmentSuggestions(actor?: AuthenticatedUser): Rep
         COALESCE(SUM(CASE WHEN quality_status = 'released' THEN MAX(0, quantity_cases - allocated_cases - quarantined_cases - held_cases) ELSE 0 END), 0) as available_cases,
         COALESCE(SUM(allocated_cases), 0) as reserved_cases,
         COALESCE(SUM(quarantined_cases), 0) as quarantined_cases,
-        warehouse
+        MAX(warehouse) as warehouse
       FROM inventory_lots
       WHERE sku = ?
     `).get(p.sku) as any;

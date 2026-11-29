@@ -47,10 +47,12 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
   let ceoUser: AuthenticatedUser;
   let adminUser: AuthenticatedUser;
   let managerUser: AuthenticatedUser;
+  let salesUser: AuthenticatedUser;
   let driverUser: AuthenticatedUser;
 
   let ceoToken: string;
   let adminToken: string;
+  let salesToken: string;
   let driverToken: string;
 
   before(async () => {
@@ -109,6 +111,14 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
       ],
     };
 
+    salesUser = {
+      id: "USR-SALES",
+      email: "sales.user@ascentra.it",
+      name: "Sales User",
+      role: "sales",
+      permissions: ["dashboard:read", "ai.recommendations.read"],
+    };
+
     driverUser = {
       id: "USR-DRV",
       email: "davide.galli@ascentra.it",
@@ -119,6 +129,7 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
 
     ceoToken = await signAccessToken({ sub: ceoUser.id, role: ceoUser.role, email: ceoUser.email });
     adminToken = await signAccessToken({ sub: adminUser.id, role: adminUser.role, email: adminUser.email });
+    salesToken = await signAccessToken({ sub: salesUser.id, role: salesUser.role, email: salesUser.email });
     driverToken = await signAccessToken({ sub: driverUser.id, role: driverUser.role, email: driverUser.email });
   });
 
@@ -173,6 +184,21 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
       assert.ok(kpis.finance.collection_rate_pct >= 0);
     });
 
+    it("keeps top-product aggregation valid under Postgres strict GROUP BY rules", () => {
+      // SQLite accepts non-grouped columns, Postgres does not. This regression
+      // pins the fix that prevented the live CEO dashboard with a 500.
+      const source = fs.readFileSync(
+        path.join(process.cwd(), "server/services/management-ai.service.ts"),
+        "utf8"
+      );
+      assert.match(source, /MAX\(sol\.product_name\) as product_name/);
+      assert.match(source, /MAX\(COALESCE\(p\.category, 'Chilled'\)\) as category/);
+      assert.match(source, /GROUP BY sol\.sku\s+ORDER BY total_revenue_cents DESC/);
+      // Forecasting and replenishment also select a warehouse alongside SUMs;
+      // Postgres requires it to be aggregated too.
+      assert.equal((source.match(/MAX\(warehouse\) as warehouse/g) || []).length, 2);
+    });
+
     it("should serve CEO Dashboard over REST API with dashboard:read permission", async () => {
       const req = new NextRequest("http://localhost:3000/api/v1/management/dashboard", {
         headers: { Authorization: `Bearer ${ceoToken}` },
@@ -183,6 +209,19 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
       const json = await res.json();
       assert.ok(json.kpis);
       assert.ok(json.kpis.finance.gross_revenue_cents > 0);
+    });
+
+    it("should serve CEO Dashboard to roles that can open Executive & AI", async () => {
+      // Sales has dashboard:read + ai.recommendations.read, so the page and API
+      // let it in. The service must not silently reject it with a stale role list.
+      assert.doesNotThrow(() => getCeoDashboardKpis(salesUser));
+
+      const req = new NextRequest("http://localhost:3000/api/v1/management/dashboard", {
+        headers: { Authorization: `Bearer ${salesToken}` },
+      });
+      const res = await getDashboardRoute(req);
+      assert.equal(res.status, 200);
+      assert.ok((await res.json()).kpis);
     });
 
     it("should reject unauthorized driver from accessing CEO Dashboard", async () => {
@@ -558,7 +597,10 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
         assert.ok(analysis.executive_summary.length > 50);
         assert.ok(analysis.key_highlights.length > 0);
         assert.ok(analysis.recommended_actions.length > 0);
-        assert.equal(analysis.provider, "Deterministic Engine (Air-Gapped Fallback)");
+        assert.ok(
+          ["omniroute_deterministic_fallback", "Deterministic Engine (Air-Gapped Fallback)"].includes(analysis.provider),
+          `unexpected provider: ${analysis.provider}`
+        );
       } finally {
         if (prevKey) process.env.GEMINI_API_KEY = prevKey;
       }

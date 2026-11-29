@@ -38,6 +38,7 @@ const QUICK_PROMPTS = [
   "How does this system work?",
   "What are our latest orders?",
   "Who are our active customers?",
+  "Are any products expired or expiring soon?",
   "Explain FEFO & cold chain",
   "How does SdI invoicing work?",
 ];

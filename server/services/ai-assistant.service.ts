@@ -6,6 +6,7 @@
  */
 
 import { getDb } from "@/server/db/connection";
+import { listMultiLevelStockLots } from "@/server/services/stock-intelligence.service";
 import { omniRouteChatCompletion, OmniRouteChatMessage, aiLogger, getOmniRouteConfig } from "@/lib/ai";
 
 export interface LiveErpSnapshot {
@@ -47,6 +48,26 @@ export interface LiveErpSnapshot {
     currentQuantity: number;
     zone: string;
   }>;
+  shelfLife: {
+    checkedLots: number;
+    all: Array<ShelfLifeLot>;
+    expired: Array<ShelfLifeLot>;
+    warning: Array<ShelfLifeLot>;
+    nearest: ShelfLifeLot | null;
+  };
+}
+
+interface ShelfLifeLot {
+  batchId: string;
+  sku: string;
+  productName: string;
+  expiryDate: string;
+  daysRemaining: number;
+  daysOverdue: number;
+  physicalCases: number;
+  availableCases: number;
+  status: string;
+  qualityStatus: string;
 }
 
 /**
@@ -126,7 +147,47 @@ export function getLiveErpSnapshot(): LiveErpSnapshot {
     zone: l.zone || "Default Zone",
   }));
 
-  // 5. Active Recalls
+  // 5. Shelf-life intelligence. Use the same computed statuses as the
+  // inventory module so expiry answers never treat held/quarantined or
+  // expired stock as available.
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const stockLots = listMultiLevelStockLots().filter((lot) => lot.physical_cases > 0);
+  const toShelfLifeLot = (lot: ReturnType<typeof listMultiLevelStockLots>[number]): ShelfLifeLot => {
+    const expiryMs = Date.parse(`${lot.expiry_date}T00:00:00Z`);
+    const diffDays = Number.isFinite(expiryMs) ? Math.round((expiryMs - today.getTime()) / 86_400_000) : 0;
+    return {
+      batchId: lot.internal_lot,
+      sku: lot.sku,
+      productName: lot.product_name,
+      expiryDate: lot.expiry_date,
+      daysRemaining: Math.max(0, diffDays),
+      daysOverdue: Math.max(0, -diffDays),
+      physicalCases: lot.physical_cases,
+      availableCases: lot.available_cases,
+      status: lot.primary_stock_status,
+      qualityStatus: lot.quality_status
+    };
+  };
+  const expiredLots = stockLots
+    .filter((lot) => lot.shelf_life_alert === "expired")
+    .map(toShelfLifeLot)
+    .sort((a, b) => b.daysOverdue - a.daysOverdue);
+  const warningLots = stockLots
+    .filter((lot) => lot.shelf_life_alert === "warning" || lot.shelf_life_alert === "critical")
+    .map(toShelfLifeLot)
+    .sort((a, b) => a.daysRemaining - b.daysRemaining);
+  const nearestLot = [...stockLots]
+    .sort((a, b) => String(a.expiry_date).localeCompare(String(b.expiry_date)))[0];
+  const shelfLife = {
+    checkedLots: stockLots.length,
+    all: stockLots.map(toShelfLifeLot),
+    expired: expiredLots,
+    warning: warningLots,
+    nearest: nearestLot ? toShelfLifeLot(nearestLot) : null,
+  };
+
+  // 6. Active Recalls
   const activeRecalls = (db.prepare("SELECT COUNT(*) as c FROM recalls WHERE status != 'closed'").get() as any)?.c || 0;
 
   return {
@@ -142,6 +203,7 @@ export function getLiveErpSnapshot(): LiveErpSnapshot {
     recentOrders,
     topProducts,
     inventoryStatus,
+    shelfLife,
   };
 }
 
@@ -298,6 +360,116 @@ function formatCustomerList(snapshot: LiveErpSnapshot): string {
   return `There are **${snapshot.stats.totalCustomers}** customers:\n\n${lines.join("\n")}${more}`;
 }
 
+/** Questions about expiry, shelf life or "best before" dates need lot data, not a product list. */
+export function wantsExpiryInfo(text: string): boolean {
+  return (
+    /\b(expir(e|ed|es|ing|y|ation)|shelf[- ]?life|best[- ]?before|use[- ]?by|due date)\b/i.test(text) ||
+    /\b(nearest|shortest|oldest|soon).{0,24}\b(lot|batch|stock|product)\b/i.test(text)
+  );
+}
+
+function formatShelfLifeLot(lot: ShelfLifeLot): string {
+  const expiry = lot.daysOverdue > 0
+    ? `expired ${lot.daysOverdue} day(s) ago on ${lot.expiryDate}`
+    : `expires ${lot.expiryDate} (${lot.daysRemaining} day(s) left)`;
+  const quality = lot.qualityStatus !== "released" ? `, quality ${lot.qualityStatus}` : "";
+  return `• **${lot.batchId}** — ${lot.productName} (${lot.sku}): ${expiry}; ${lot.physicalCases} case(s) on hand, ${lot.availableCases} available, status ${lot.status}${quality}.`;
+}
+
+/** Answers from real lot expiry data and the same shelf-life alerts used by Inventory. */
+function buildExpiryReply(text: string, snapshot: LiveErpSnapshot): string {
+  const lower = text.toLowerCase();
+  const mentioned = snapshot.shelfLife.all.filter(
+    (lot) =>
+      (lot.batchId.length >= 4 && lower.includes(lot.batchId.toLowerCase())) ||
+      (lot.sku.length >= 4 && lower.includes(lot.sku.toLowerCase()))
+  );
+  const scope = mentioned.length > 0 ? mentioned : snapshot.shelfLife.all;
+  const expired = scope.filter((lot) => snapshot.shelfLife.expired.some((e) => e.batchId === lot.batchId));
+  const warning = scope.filter((lot) => snapshot.shelfLife.warning.some((w) => w.batchId === lot.batchId));
+  const asOf = new Date().toISOString().slice(0, 10);
+  const intro = mentioned.length > 0
+    ? `**Expiry check for the lot(s) you mentioned (live stock, ${asOf}):**`
+    : `**Expiry check (live stock, ${asOf}):**`;
+  const parts = [intro];
+
+  if (expired.length > 0) {
+    parts.push(`\n**${expired.length} expired lot(s) with stock on hand:**\n${expired.slice(0, 10).map(formatShelfLifeLot).join("\n")}`);
+  } else {
+    parts.push(`\nNo expired lot with stock on hand was found${mentioned.length > 0 ? " for that lot/SKU" : ""}.`);
+  }
+
+  if (warning.length > 0) {
+    parts.push(`\n**${warning.length} lot(s) inside the shelf-life warning window:**\n${warning.slice(0, 10).map(formatShelfLifeLot).join("\n")}`);
+  }
+
+  const nearest = scope.length > 0
+    ? [...scope].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0]
+    : null;
+  if (nearest) {
+    parts.push(
+      `\nChecked ${scope.length} lot(s) with physical stock. Nearest expiry: **${nearest.batchId}** (${nearest.productName}) on ${nearest.expiryDate}.`
+    );
+  } else {
+    parts.push(`\nNo lots with physical stock are currently recorded${mentioned.length > 0 ? " for that lot/SKU" : ""}.`);
+  }
+  parts.push("\nExpired and held/quarantined cases are never counted as available to pick.");
+  return parts.join("");
+}
+
+/** Picks the documented workflow section that actually matches the question. */
+function getWorkflowSection(text: string): string | null {
+  const sections = getSystemWorkflowDocumentation()
+    .split(/\n\s*\n(?=\d+\.\s)/)
+    .map((section) => section.trim())
+    .filter(Boolean);
+  const intents: Array<{ re: RegExp; index: number }> = [
+    { re: /\b(supplier|suppliers|purchase|procurement|\bpo\b|vendor|price list|landed cost)\b/i, index: 0 },
+    { re: /\b(inbound|receiv|quality|qa|haccp|quarantine|temperature probe|seal verification)\b/i, index: 1 },
+    { re: /\b(warehouse|bin|fefo|storage|zone|lot tracking|inventory)\b/i, index: 2 },
+    { re: /\b(order|orders|b2b|portal|credit limit|pricing tier|sales rep)\b/i, index: 3 },
+    { re: /\b(pick|picking|pack|packing|carton|catch[- ]weight|scale)\b/i, index: 4 },
+    { re: /\b(deliver|delivery|driver|route|pod|proof of delivery|manifest|reefer|dispatch|loading)\b/i, index: 5 },
+    { re: /\b(invoice|invoicing|fattura|\bsdi\b|vat|payment|margin|finance)\b/i, index: 6 },
+    { re: /\b(traceability|trace|recall|compliance|178\/2002|batch tracing)\b/i, index: 7 },
+    { re: /\b(store|stores|franchise|chain|consumption|cadence)\b/i, index: 8 },
+    { re: /\b(ceo|dashboard|forecast|forecasting|anomaly|anomalies|replenish|maker|checker|executive|\bai\b)\b/i, index: 9 },
+    { re: /\b(rbac|role|permission|mfa|security|governance|settings|backup|migration|gateway)\b/i, index: 10 },
+  ];
+  const hit = intents.find((intent) => intent.re.test(text));
+  return hit ? sections[hit.index] ?? null : null;
+}
+
+/** Useful, honest answer when the gateway is unavailable and no data shortcut applies. */
+function buildGeneralFallbackReply(text: string, snapshot: LiveErpSnapshot): string {
+  if (/\b(how does (the )?(whole )?(system|erp) work|how does this system work|explain the architecture|overview of the system)\b/i.test(text)) {
+    return getSystemWorkflowDocumentation().trim();
+  }
+
+  if (/\b(who are you|what can you do|what do you do|help|capabilit(y|ies))\b/i.test(text)) {
+    return (
+      "I'm the **Ascentra ERP Assistant**. I can read live ERP data and explain how the system works, but I'm **read-only** — " +
+      "I can't add, edit, approve or delete anything.\n\n" +
+      "Try asking:\n" +
+      "• 'Which orders are latest?'\n" +
+      "• 'Are any products expired or expiring soon?'\n" +
+      "• 'How does FEFO picking work?'\n" +
+      "• 'How does SdI invoicing work?'"
+    );
+  }
+
+  const section = getWorkflowSection(text);
+  if (section) {
+    return `${section}\n\nAsk me about a specific step above if you want more detail.`;
+  }
+
+  return (
+    "I don't have a live answer for that in Ascentra ERP, and I won't guess. I only answer from ERP data and documented workflows.\n\n" +
+    `Right now the system has **${snapshot.stats.totalOrders} orders**, **${snapshot.stats.totalCustomers} customers**, **${snapshot.stats.totalProducts} products** and **${snapshot.stats.totalLots} lots**.\n\n` +
+    "I can help with orders, customers, products, stock/expiry, deliveries, finance/SdI, traceability and how features work."
+  );
+}
+
 export interface AssistantChatResponse {
   reply: string;
   provider: string;
@@ -337,7 +509,18 @@ export async function askErpAssistant(
     };
   }
 
-  // 3. DATA LISTS: answered straight from the database so nothing is invented or dropped.
+  // 3. EXPIRY: deterministic, computed from real lot data. A product catalogue
+  // list would not answer this question, and an LLM may miss the lot records.
+  if (wantsExpiryInfo(lastUserMsg)) {
+    return {
+      reply: buildExpiryReply(lastUserMsg, snapshot),
+      provider: "ascentra_live_db",
+      model: "shelf_life_intelligence",
+      liveStats: snapshot.stats,
+    };
+  }
+
+  // 4. DATA LISTS: answered straight from the database so nothing is invented or dropped.
   if (wantsOrderList(lastUserMsg)) {
     return { reply: formatOrderList(snapshot), provider: "ascentra_live_db", model: "sqlite", liveStats: snapshot.stats };
   }
@@ -360,6 +543,7 @@ CRITICAL RULES:
 4. If the user asks about customers, answer ONLY about customers.
 5. If the user asks about a specific feature (like "how does picking work?" or "what is FEFO?"), answer ONLY about that specific feature in 2-3 concise paragraphs.
 6. Keep all answers direct, practical, and focused. Avoid unnecessary filler or preamble.
+ 7. For expiry/shelf-life questions, answer with LOT/BATCH records from LIVE SHELF-LIFE ALERTS (dates, days remaining/overdue, cases on hand). Never answer with only product SKUs, and never treat expired, held or quarantined cases as available.
 
 LIVE DATABASE DATA (Reference this ONLY when the user asks about data):
 - Total Customers: ${snapshot.stats.totalCustomers}
@@ -378,7 +562,15 @@ LIVE PRODUCTS:
 ${snapshot.topProducts.map((p) => `• ${p.sku}: ${p.name} (${p.category}, Temp: ${p.storageTemp}, Catch-weight: ${p.isCatchWeight ? "Yes" : "No"})`).join("\n")}
 
 LIVE INVENTORY LOTS:
-${snapshot.inventoryStatus.map((l) => `• Batch ${l.batchId}: ${l.productName} [Expires: ${l.expiryDate}] - Available: ${l.currentQuantity} (${l.zone})`).join("\n")}
+${snapshot.inventoryStatus.map((l) => `• Batch ${l.batchId}: ${l.productName} [Expires: ${l.expiryDate}] - Quantity: ${l.currentQuantity} (${l.zone})`).join("\n")}
+
+LIVE SHELF-LIFE ALERTS (computed by the Inventory module; use these for expiry questions):
+- Lots with physical stock checked: ${snapshot.shelfLife.checkedLots}
+- Expired lots: ${snapshot.shelfLife.expired.length}
+${snapshot.shelfLife.expired.map((l) => `• Batch ${l.batchId}: ${l.productName} [${l.expiryDate}] - ${l.physicalCases} case(s) on hand, ${l.availableCases} available, ${l.status}`).join("\n")}
+- Warning/critical lots: ${snapshot.shelfLife.warning.length}
+${snapshot.shelfLife.warning.map((l) => `• Batch ${l.batchId}: ${l.productName} [${l.expiryDate}] - ${l.daysRemaining} day(s) left, ${l.physicalCases} case(s) on hand, ${l.status}`).join("\n")}
+- Nearest expiry: ${snapshot.shelfLife.nearest ? `Batch ${snapshot.shelfLife.nearest.batchId} on ${snapshot.shelfLife.nearest.expiryDate}` : "none"}
 
 SYSTEM REFERENCE (Reference ONLY the specific section the user asks about):
 ${workflowsDoc}`;
@@ -460,7 +652,7 @@ ${workflowsDoc}`;
   } else if (queryLower.includes("lot") || queryLower.includes("stock") || queryLower.includes("inventory")) {
     localReply = `We currently track **${snapshot.stats.totalLots} inventory lots**.\n\n` +
       `Recent batches:\n` +
-      snapshot.inventoryStatus.slice(0, 5).map((l) => `• **${l.batchId}** — ${l.productName}: ${l.currentQuantity} available (expires ${l.expiryDate})`).join("\n");
+      snapshot.inventoryStatus.slice(0, 5).map((l) => `• **${l.batchId}** — ${l.productName}: ${l.currentQuantity} case(s) on hand (expires ${l.expiryDate})`).join("\n");
   } else if (queryLower.includes("how it works") || queryLower.includes("system") || queryLower.includes("architecture")) {
     localReply = `Ascentra ERP connects the entire food distribution chain across 10 stages:\n\n` +
       `1. **Products & Procurement** (Catalogue, catch-weight, supplier POs)\n` +
@@ -474,7 +666,7 @@ ${workflowsDoc}`;
       `9. **Store Monitoring** (Restaurant chain consumption & orders)\n` +
       `10. **Executive & AI** (CEO KPIs, demand forecasts, Maker-Checker AI approvals)`;
   } else {
-    localReply = `I am your Ascentra ERP Assistant. How can I help you? You can ask about our orders, customers, inventory stock, or how any specific feature works.`;
+    localReply = buildGeneralFallbackReply(lastUserMsg, snapshot);
   }
 
   return {
