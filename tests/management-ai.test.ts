@@ -9,6 +9,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ascentra-mgmt-ai-test-"));
 const tmpDbPath = path.join(tmpDir, "test-mgmt-ai.sqlite");
 process.env.SQLITE_DB_PATH = tmpDbPath;
 process.env.SEED_DEMO_DATA = "true";
+process.env.OMNIROUTE_ENABLED = "false";
+process.env.OMNIROUTE_API_KEY = "";
 
 import { getDb, seedFinanceModule, seedExceptionsAndRecallModule, seedManagementAndAiModule } from "@/server/db/connection";
 import { signAccessToken } from "@/server/security/crypto";
@@ -42,6 +44,7 @@ import { GET as getAiActionByIdRoute } from "@/app/api/v1/management/ai/actions/
 import { POST as postApproveAiActionRoute } from "@/app/api/v1/management/ai/actions/[id]/approve/route";
 import { POST as postRejectAiActionRoute } from "@/app/api/v1/management/ai/actions/[id]/reject/route";
 import { POST as postAiAnalyzeRoute } from "@/app/api/v1/management/ai/analyze/route";
+import { GET as getAiChatRoute, POST as postAiChatRoute } from "@/app/api/v1/management/ai/chat/route";
 
 describe("Module 12 - Management and AI Control Tower Test Suite", () => {
   let ceoUser: AuthenticatedUser;
@@ -618,6 +621,55 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
       const json = await res.json();
       assert.ok(json.analysis);
       assert.ok(json.analysis.headline);
+    });
+
+    it("should serve the grounded executive chat to users with ai.recommendations.read", async () => {
+      const statsReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${ceoToken}` },
+      });
+      const statsRes = await getAiChatRoute(statsReq);
+      assert.equal(statsRes.status, 200);
+      const statsJson = await statsRes.json();
+      assert.ok(statsJson.stats);
+      assert.equal(typeof statsJson.stats.totalOrders, "number");
+
+      const chatReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ceoToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [
+            { role: "user", content: "How does picking work?" },
+            { role: "assistant", content: "Picking & Packing is a warehouse workflow." },
+            { role: "user", content: "What are our latest orders?" },
+          ],
+        }),
+      });
+      const chatRes = await postAiChatRoute(chatReq);
+      assert.equal(chatRes.status, 200);
+      const chatJson = await chatRes.json();
+      assert.equal(typeof chatJson.reply, "string");
+      assert.ok(chatJson.reply.length > 0);
+      assert.ok(chatJson.liveStats);
+      assert.equal(typeof chatJson.liveStats.totalOrders, "number");
+    });
+
+    it("should reject executive chat for users without the permission and unauthenticated callers", async () => {
+      const forbiddenReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${driverToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "show me the latest orders" }),
+      });
+      const forbiddenRes = await postAiChatRoute(forbiddenReq);
+      assert.equal(forbiddenRes.status, 403);
+
+      const unauthReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "show me the latest orders" }),
+      });
+      const unauthRes = await postAiChatRoute(unauthReq);
+      assert.equal(unauthRes.status, 401);
     });
   });
 });

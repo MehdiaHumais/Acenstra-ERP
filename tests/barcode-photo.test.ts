@@ -17,6 +17,8 @@ test("decoded barcode formats are normalised to ERP format names", () => {
   assert.equal(canonicalBarcodeFormat("UPC_A"), "UPC-A");
   assert.equal(canonicalBarcodeFormat("UPC_E"), "UPC-E");
   assert.equal(canonicalBarcodeFormat("CODE128"), "CODE128");
+  assert.equal(canonicalBarcodeFormat(7), "EAN-13");
+  assert.equal(canonicalBarcodeFormat(4), "CODE128");
   assert.equal(canonicalBarcodeFormat(undefined), "CODE128");
 });
 

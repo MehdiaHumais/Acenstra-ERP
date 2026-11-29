@@ -43,9 +43,22 @@ const QUICK_PROMPTS = [
   "How does SdI invoicing work?",
 ];
 
-export function ErpChatAssistant() {
+interface ErpChatAssistantProps {
+  mode?: "drawer" | "inline";
+  endpoint?: string;
+  listenForOpenEvent?: boolean;
+  title?: string;
+}
+
+export function ErpChatAssistant({
+  mode = "drawer",
+  endpoint = "/api/v1/ai/assistant",
+  listenForOpenEvent = true,
+  title = "Ascentra AI Assistant",
+}: ErpChatAssistantProps) {
   const pathname = usePathname();
-  const [isOpen, setIsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const isOpen = mode === "inline" || drawerOpen;
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [liveStats, setLiveStats] = useState<LiveStats | null>(null);
@@ -66,7 +79,8 @@ export function ErpChatAssistant() {
   // Fetch live system stats when widget opens or mounts
   const fetchLiveStats = async () => {
     try {
-      const res = await fetch("/api/v1/ai/assistant", { credentials: "include" });
+      const res = await fetch(endpoint, { credentials: "include" });
+      if (!res.ok) return;
       const data = await res.json();
       if (data?.stats) {
         setLiveStats(data.stats);
@@ -77,34 +91,37 @@ export function ErpChatAssistant() {
   };
 
   useEffect(() => {
-    fetchLiveStats();
-  }, []);
+    void fetchLiveStats();
+  }, [endpoint]);
 
-  // Allow the top header to toggle the assistant drawer.
+  // Allow the top header to toggle the assistant drawer. Inline instances do
+  // not listen globally, otherwise one event would open every copy on a page.
   useEffect(() => {
-    const handler = () => setIsOpen(true);
+    if (mode !== "drawer" || !listenForOpenEvent) return;
+    const handler = () => setDrawerOpen(true);
     window.addEventListener("ascentra:open-ai", handler);
     return () => window.removeEventListener("ascentra:open-ai", handler);
-  }, []);
+  }, [mode, listenForOpenEvent]);
 
   // A phone assistant sheet must not survive a route change or swallow Escape.
-  useEffect(() => setIsOpen(false), [pathname]);
+  useEffect(() => {
+    if (mode === "drawer") setDrawerOpen(false);
+  }, [mode, pathname]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (mode !== "drawer" || !drawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsOpen(false);
+      if (event.key === "Escape") setDrawerOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isOpen]);
+  }, [mode, drawerOpen]);
 
   useEffect(() => {
-    if (isOpen) {
-      fetchLiveStats();
-      setTimeout(() => inputRef.current?.focus(), 150);
-    }
-  }, [isOpen]);
+    if (mode !== "drawer" || !drawerOpen) return;
+    void fetchLiveStats();
+    setTimeout(() => inputRef.current?.focus(), 150);
+  }, [mode, drawerOpen, endpoint]);
 
   useEffect(() => {
     if (isOpen) {
@@ -129,7 +146,7 @@ export function ErpChatAssistant() {
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/v1/ai/assistant", {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
@@ -138,7 +155,20 @@ export function ErpChatAssistant() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        const message =
+          (typeof data?.error === "string" && data.error) ||
+          data?.error?.message ||
+          `Request failed (${res.status})`;
+        if (res.status === 401) {
+          await fetch("/api/v1/auth", { method: "POST", credentials: "include" }).catch(() => undefined);
+          window.location.assign("/login?reason=session_expired");
+          return;
+        }
+        throw new Error(message);
+      }
 
       if (data?.liveStats) {
         setLiveStats(data.liveStats);
@@ -164,6 +194,7 @@ export function ErpChatAssistant() {
           id: `bot-err-${Date.now()}`,
           role: "assistant",
           content:
+            err?.message ||
             "Sorry, I encountered a temporary connection issue reaching the AI gateway. Please try again.",
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
@@ -268,7 +299,14 @@ export function ErpChatAssistant() {
     <>
       {/* CHATBOT DRAWER / WINDOW */}
       {isOpen && (
-        <div className="fixed bottom-[calc(0.5rem+env(safe-area-inset-bottom))] right-2 z-50 flex h-[calc(100dvh-1rem-env(safe-area-inset-bottom))] w-[calc(100vw-1rem)] max-w-[430px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl animate-in fade-in slide-in-from-bottom-5 duration-200 sm:bottom-4 sm:right-4 sm:h-[600px] sm:max-h-[calc(100dvh-2rem)] sm:w-[430px] sm:max-w-[calc(100vw-2rem)]">
+        <div
+          className={cn(
+            "flex flex-col overflow-hidden border border-border bg-card",
+            mode === "inline"
+              ? "h-[620px] min-h-[520px] w-full rounded-xl shadow-sm"
+              : "fixed bottom-[calc(0.5rem+env(safe-area-inset-bottom))] right-2 z-50 h-[calc(100dvh-1rem-env(safe-area-inset-bottom))] w-[calc(100vw-1rem)] max-w-[430px] rounded-2xl shadow-2xl animate-in fade-in slide-in-from-bottom-5 duration-200 sm:bottom-4 sm:right-4 sm:h-[600px] sm:max-h-[calc(100dvh-2rem)] sm:w-[430px] sm:max-w-[calc(100vw-2rem)]"
+          )}
+        >
           {/* HEADER */}
           <div className="flex items-center justify-between border-b border-border bg-gradient-to-r from-[#061222] to-[#1B3A52] px-4 py-3 text-white">
             <div className="flex items-center gap-2.5">
@@ -277,7 +315,7 @@ export function ErpChatAssistant() {
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-xs font-bold tracking-tight">Ascentra AI Assistant</h3>
+                  <h3 className="text-xs font-bold tracking-tight">{title}</h3>
                   <span className="hidden items-center gap-1 rounded-full border border-marine-steelLight/40 bg-marine-steel/30 px-2 py-0.5 text-[9px] font-semibold text-marine-ice sm:inline-flex">
                     <span className="h-1.5 w-1.5 rounded-full bg-marine-steelLight animate-pulse" /> Live Grounded
                   </span>
@@ -297,14 +335,16 @@ export function ErpChatAssistant() {
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                title="Close chat"
-                className="rounded-md p-2 text-white/70 hover:bg-marine-mid/10 hover:text-white transition-colors sm:p-1.5"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              {mode === "drawer" && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  title="Close chat"
+                  className="rounded-md p-2 text-white/70 hover:bg-marine-mid/10 hover:text-white transition-colors sm:p-1.5"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
 

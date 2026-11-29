@@ -2153,7 +2153,7 @@ export function ProductsTable({
 
               <FormSection
                 title="Shelf life and temperature profile"
-                description="Drives FEFO eligibility, minimum remaining shelf life on pick and cold-chain checks."
+                description="Drives FEFO eligibility, minimum remaining shelf life on pick and cold-chain checks. It is also the default used to set a lot's expiry at receiving when no use-by date is entered."
               >
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <label className="block">

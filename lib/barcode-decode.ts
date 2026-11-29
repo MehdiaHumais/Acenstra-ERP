@@ -23,7 +23,20 @@ const CANONICAL_FORMATS = [
   "QR",
 ] as const;
 
+// @zxing/library returns numeric BarcodeFormat values from getBarcodeFormat().
+const NUMERIC_FORMATS: Record<number, string> = {
+  7: "EAN-13",
+  6: "EAN-8",
+  14: "UPC-A",
+  15: "UPC-E",
+  4: "CODE128",
+  2: "CODE39",
+  8: "ITF",
+  11: "QR",
+};
+
 export function canonicalBarcodeFormat(format: unknown): string {
+  if (typeof format === "number" && NUMERIC_FORMATS[format]) return NUMERIC_FORMATS[format];
   const raw = String(format ?? "")
     .trim()
     .toUpperCase()
@@ -76,6 +89,64 @@ function rotateLuma(src: Luma, degrees: number): Luma {
   return { data: out, width: newWidth, height: width };
 }
 
+function resizeLuma(src: Luma, scale: number): Luma {
+  if (scale === 1) return src;
+  const width = Math.max(1, Math.round(src.width * scale));
+  const height = Math.max(1, Math.round(src.height * scale));
+  const out = new Uint8ClampedArray(width * height);
+  for (let y = 0; y < height; y++) {
+    const sourceY = Math.min(src.height - 1, Math.floor(y / scale));
+    for (let x = 0; x < width; x++) {
+      const sourceX = Math.min(src.width - 1, Math.floor(x / scale));
+      out[y * width + x] = src.data[sourceY * src.width + sourceX];
+    }
+  }
+  return { data: out, width, height };
+}
+
+interface NativeBarcode {
+  rawValue: string;
+  format: string;
+}
+
+interface NativeBarcodeDetector {
+  detect(source: CanvasImageSource): Promise<NativeBarcode[]>;
+}
+
+const NATIVE_FORMATS = [
+  "ean_13",
+  "ean_8",
+  "upc_a",
+  "upc_e",
+  "code_128",
+  "code_39",
+  "itf",
+  "qr_code",
+];
+
+/** Modern browsers expose a native, rotation-tolerant barcode detector. Use it
+ *  first when available; ZXing remains the fallback for browsers without it. */
+async function decodeWithNativeDetector(canvas: HTMLCanvasElement): Promise<BarcodeDecodeResult | null> {
+  const Detector = (globalThis as { BarcodeDetector?: new (options?: { formats: string[] }) => NativeBarcodeDetector }).BarcodeDetector;
+  if (!Detector) return null;
+  try {
+    // Some engines support only a subset and reject the full format list.
+    // Fall back to their default detector before giving up.
+    let detector: NativeBarcodeDetector;
+    try {
+      detector = new Detector({ formats: NATIVE_FORMATS });
+    } catch {
+      detector = new Detector();
+    }
+    const detected = await detector.detect(canvas);
+    const hit = detected.find((item) => typeof item.rawValue === "string" && item.rawValue.trim());
+    if (!hit) return null;
+    return { barcode: hit.rawValue.trim(), format: canonicalBarcodeFormat(hit.format) };
+  } catch {
+    return null;
+  }
+}
+
 /** Decode a canvas frame. `exhaustive=true` tries rotations + inverted images
  *  + both binarizers (best for captured photos); false is the fast camera path. */
 export async function decodeCanvas(
@@ -84,6 +155,13 @@ export async function decodeCanvas(
   height: number,
   exhaustive: boolean,
 ): Promise<BarcodeDecodeResult | null> {
+  // Prefer the browser's native detector: it handles photographed barcodes with
+  // slight tilt much better than a purely 0/90-degree ZXing scan.
+  if (exhaustive) {
+    const native = await decodeWithNativeDetector(ctx.canvas as HTMLCanvasElement);
+    if (native) return native;
+  }
+
   const ZXing = await import("@zxing/library");
   const luma = toLuminance(ctx.getImageData(0, 0, width, height));
   const hints = new Map();
@@ -104,25 +182,29 @@ export async function decodeCanvas(
     ? [ZXing.HybridBinarizer, ZXing.GlobalHistogramBinarizer]
     : [ZXing.HybridBinarizer];
   const rotations = exhaustive ? [0, 90, 180, 270] : [0, 90];
+  const scales = exhaustive ? [1, 0.5, 1.5] : [1];
 
-  for (const degrees of rotations) {
-    const frame = rotateLuma(luma, degrees);
-    const source = new ZXing.RGBLuminanceSource(frame.data, frame.width, frame.height);
-    const sources = exhaustive ? [source, new ZXing.InvertedLuminanceSource(source)] : [source];
-    for (const input of sources) {
-      for (const Binarizer of binarizers) {
-        try {
-          const bitmap = new ZXing.BinaryBitmap(new Binarizer(input));
-          const result = reader.decode(bitmap);
-          const text = result?.getText?.();
-          if (text) {
-            const rawFormat = result?.getBarcodeFormat?.();
-            return { barcode: text, format: canonicalBarcodeFormat(rawFormat) };
+  for (const scale of scales) {
+    const scaled = resizeLuma(luma, scale);
+    for (const degrees of rotations) {
+      const frame = rotateLuma(scaled, degrees);
+      const source = new ZXing.RGBLuminanceSource(frame.data, frame.width, frame.height);
+      const sources = exhaustive ? [source, new ZXing.InvertedLuminanceSource(source)] : [source];
+      for (const input of sources) {
+        for (const Binarizer of binarizers) {
+          try {
+            const bitmap = new ZXing.BinaryBitmap(new Binarizer(input));
+            const result = reader.decode(bitmap);
+            const text = result?.getText?.();
+            if (text) {
+              const rawFormat = result?.getBarcodeFormat?.();
+              return { barcode: text, format: canonicalBarcodeFormat(rawFormat) };
+            }
+          } catch {
+            // NotFoundException — try the next orientation/strategy.
           }
-        } catch {
-          // NotFoundException — try the next orientation/strategy.
+          reader.reset();
         }
-        reader.reset();
       }
     }
   }

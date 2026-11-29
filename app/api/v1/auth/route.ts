@@ -8,7 +8,6 @@ import {
   getSessionFailureReason,
   getSessionUser,
   hydrateAuthorization,
-  listRoleUsers,
   logoutSession,
   resetUserPassword,
   UserRole,
@@ -40,7 +39,6 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const availableUsers = listRoleUsers();
     const effective =
       sessionUser.permissions ??
       getEffectiveAuthorization({
@@ -49,14 +47,15 @@ export async function GET(req: NextRequest) {
         roles: sessionUser.roles
       }).permissions;
 
+    // The account switcher is retired. Do not expose the user directory or
+    // other users' effective permissions through the session endpoint.
     return NextResponse.json({
       authenticated: true,
-      users_count: availableUsers.length,
       user: sessionUser,
       permissions: effective,
       is_super_admin: sessionUser.role === "super_admin" || effective.includes("*"),
       scopes: sessionUser.scopes ?? null,
-      available_roles: availableUsers.map((u) => hydrateAuthorization(u))
+      available_roles: []
     });
   } catch (err) {
     return handleApiError(err);

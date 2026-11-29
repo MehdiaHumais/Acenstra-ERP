@@ -1614,7 +1614,9 @@ export function InboundWorkbench({
                                   supplier_batch: `SB-${Date.now().toString().slice(-4)}`,
                                   internal_lot: `LOT-${Date.now().toString().slice(-6)}`,
                                   manufacture_date: todayStr(),
-                                  expiry_date: defaultExpiryDate(30),
+                                  expiry_date: defaultExpiryDate(
+                                    products.find((p) => p.sku === draft.sku)?.shelf_life_days || 30
+                                  ),
                                   origin: "Italy",
                                   quantity: "1",
                                   unit: draft.ordered_uom || "case",

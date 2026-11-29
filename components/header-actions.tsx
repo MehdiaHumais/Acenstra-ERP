@@ -92,7 +92,6 @@ export function HeaderActions({
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [userNotifications, setUserNotifications] = useState<UserNotification[]>([]);
   const [currentUser, setCurrentUser] = useState<AuthUserInfo | null>(null);
-  const [availableRoles, setAvailableRoles] = useState<AuthUserInfo[]>([]);
   const [authReady, setAuthReady] = useState(false);
 
   useEffect(() => {
@@ -101,11 +100,9 @@ export function HeaderActions({
       const authData = await load<{
         authenticated?: boolean;
         user?: AuthUserInfo | null;
-        available_roles?: AuthUserInfo[];
       }>("/auth", {});
       if (cancelled) return;
       setCurrentUser(authData?.user ? authData.user : null);
-      if (Array.isArray(authData?.available_roles)) setAvailableRoles(authData.available_roles);
       setAuthReady(true);
       if (!authData?.authenticated) return;
       const [orderRows, lotRows, productRows, overview, mine] = await Promise.all([
@@ -748,38 +745,6 @@ export function HeaderActions({
                         Role: {currentUser.role.replace("_", " ")}
                       </p>
                     </div>
-                    {availableRoles.length > 1 && (
-                      <div className="border-b border-border px-4 py-2.5">
-                        <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          Switch Account
-                        </label>
-                        <select
-                          value={currentUser.email}
-                          onChange={async (e) => {
-                            const email = e.target.value;
-                            const res = await fetch("/api/v1/auth", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ action: "switch_role", email }),
-                            });
-                            const data = await res.json();
-                            if (res.ok && data?.user) {
-                              setCurrentUser(data.user);
-                              setNotice(`Switched active session to ${data.user.name} (${data.user.role}).`);
-                              setMenuOpen(false);
-                              router.refresh();
-                            }
-                          }}
-                          className="mt-1.5 h-11 w-full max-w-full rounded-md border border-input bg-background px-2 text-xs outline-none sm:h-8"
-                        >
-                          {availableRoles.map((u) => (
-                            <option key={u.email} value={u.email}>
-                              {u.role.replace("_", " ")} — {u.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
                     <div className="py-1">
                       <Link
                         href="/user-settings"

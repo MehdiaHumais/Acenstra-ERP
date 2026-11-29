@@ -17,7 +17,6 @@ import {
   Truck,
   Users,
   Layers,
-  Sparkles,
   ArrowRight,
   ShieldCheck,
   Building,
@@ -31,6 +30,7 @@ import {
 } from "lucide-react";
 import { Badge, statusTone } from "@/components/ui";
 import { Can, ViewOnlyBadge } from "@/components/access-gate";
+import { ErpChatAssistant } from "@/components/erp-chat-assistant";
 import type {
   CeoDashboardKpis,
   BiReportSummary,
@@ -38,8 +38,7 @@ import type {
   DemandForecast,
   OperationalAnomaly,
   ReplenishmentSuggestion,
-  GovernedAiAction,
-  AiAnalysisResponse
+  GovernedAiAction
 } from "@/lib/management-ai";
 
 export function ManagementAiWorkbench() {
@@ -72,11 +71,6 @@ export function ManagementAiWorkbench() {
   const [actionApprovalNote, setActionApprovalNote] = useState<string>("");
   const [actionRejectReason, setActionRejectReason] = useState<string>("");
   const [actionModalMode, setActionModalMode] = useState<"approve" | "reject">("approve");
-
-  // AI Copilot
-  const [copilotPrompt, setCopilotPrompt] = useState<string>("");
-  const [copilotLoading, setCopilotLoading] = useState(false);
-  const [copilotResponse, setCopilotResponse] = useState<AiAnalysisResponse | null>(null);
 
   const [isPending, startTransition] = useTransition();
 
@@ -216,30 +210,6 @@ export function ManagementAiWorkbench() {
       }
     } catch (err: any) {
       alert(err.message);
-    }
-  };
-
-  // Run AI Copilot
-  const handleRunCopilot = async (customPrompt?: string) => {
-    const promptToUse = customPrompt || copilotPrompt;
-    setCopilotLoading(true);
-    try {
-      const res = await fetch("/api/v1/management/ai/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: promptToUse }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCopilotResponse(data.analysis);
-      } else {
-        const err = await res.json();
-        alert(err.error || "AI Analysis failed");
-      }
-    } catch (err: any) {
-      alert(err.message);
-    } finally {
-      setCopilotLoading(false);
     }
   };
 
@@ -1115,107 +1085,25 @@ export function ManagementAiWorkbench() {
           {/* TAB 7: EXECUTIVE AI COPILOT */}
           {activeTab === "copilot" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <h3 className="text-sm font-semibold flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    Executive AI Copilot & Real-Time Operational Synthesizer
+                    <Bot className="h-4 w-4 text-primary" />
+                    Executive AI Copilot
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    Grounded directly in ERP operational databases. Fallback-safe to deterministic analysis if LLM is unavailable.
+                    Ask follow-up questions in one conversation. Answers are grounded in live ERP data and the assistant stays read-only.
                   </p>
                 </div>
-                <Badge tone="brand">Gemini 2.5 / Resilient Deterministic Engine</Badge>
+                <Badge tone="brand">Live Grounded</Badge>
               </div>
 
-              {/* Quick Prompt Starters */}
-              <div className="flex flex-wrap gap-2">
-                {[
-                  "Provide executive summary of top operational risks across Milan and Verona",
-                  "Analyze profit margin leaks and landed cost variances across product categories",
-                  "Review temperature excursion compliance and recommend quarantine actions",
-                  "Identify slow-moving inventory and suggest promotional markdown strategies",
-                ].map((promptText) => (
-                  <button
-                    key={promptText}
-                    onClick={() => {
-                      setCopilotPrompt(promptText);
-                      handleRunCopilot(promptText);
-                    }}
-                    className="rounded-full border bg-muted/50 px-3 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                  >
-                    {promptText}
-                  </button>
-                ))}
-              </div>
-
-              {/* Input Box */}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={copilotPrompt}
-                  onChange={(e) => setCopilotPrompt(e.target.value)}
-                  placeholder="Ask any strategic or operational question about Ascentra ERP..."
-                  className="flex-1 rounded-md border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleRunCopilot();
-                  }}
-                />
-                <button
-                  onClick={() => handleRunCopilot()}
-                  disabled={copilotLoading}
-                  className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 flex items-center gap-1.5"
-                >
-                  {copilotLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}
-                  Analyze Live Data
-                </button>
-              </div>
-
-              {/* Copilot Response Display */}
-              {copilotResponse && (
-                <div className="rounded-lg border bg-card p-5 space-y-4 shadow-sm">
-                  <div className="flex items-center justify-between border-b pb-3">
-                    <div className="flex items-center gap-2">
-                      <Badge tone="brand">{copilotResponse.provider}</Badge>
-                      <span className="font-semibold text-xs">{copilotResponse.headline}</span>
-                    </div>
-                    <span className="text-[11px] text-muted-foreground font-mono">
-                      Generated: {new Date(copilotResponse.generated_at).toLocaleTimeString()}
-                    </span>
-                  </div>
-
-                  <div className="text-xs leading-relaxed text-foreground whitespace-pre-line">
-                    {copilotResponse.executive_summary}
-                  </div>
-
-                  {/* Highlights Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                    <div className="rounded border bg-muted/30 p-3 space-y-1.5">
-                      <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-                        Operational Findings
-                      </span>
-                      <ul className="list-disc list-inside text-xs text-muted-foreground space-y-1">
-                        {(copilotResponse.key_highlights ?? []).map((h, idx) => (
-                          <li key={idx}>{h}</li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <div className="rounded border bg-muted/30 p-3 space-y-1.5">
-                      <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-marine-mid" />
-                        Recommended Executive Actions
-                      </span>
-                      <ul className="list-disc list-inside text-xs text-muted-foreground space-y-1">
-                        {(copilotResponse.recommended_actions ?? []).map((act, idx) => (
-                          <li key={idx}>{act}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                </div>
-              )}
+              <ErpChatAssistant
+                mode="inline"
+                endpoint="/api/v1/management/ai/chat"
+                listenForOpenEvent={false}
+                title="Executive Copilot"
+              />
             </div>
           )}
         </>

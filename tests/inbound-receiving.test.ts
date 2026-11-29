@@ -487,3 +487,55 @@ test("6. Document upload, expired certificate handling, quality check, quarantin
   assert.ok(Array.isArray(histData.history));
   assert.ok(histData.history.length >= 4);
 });
+
+test("7. Receiving derives missing lot expiry from product shelf life without overwriting explicit dates", async () => {
+  const createRes = await createShipmentRoute(
+    makeReq("/api/v1/inbound/shipments", "POST", adminUser, {
+      supplier_name: "Nordic Fjord Seafood AS",
+      supplier_id: "SUP-NOR-01",
+      destination_warehouse: "Milan Cold Hub",
+      items: [{ sku: "SKU-SAL-001", product_name: "Norwegian Salmon Fillet", ordered_qty: 3 }]
+    })
+  );
+  assert.equal(createRes.status, 201);
+  const sid: string = (await createRes.json()).shipment.id;
+  const suffix = Date.now().toString().slice(-6);
+
+  const recvRes = await receivingRoute(
+    makeReq(`/api/v1/inbound/shipments/${sid}/receiving`, "POST", adminUser, {
+      items: [
+        {
+          sku: "SKU-SAL-001",
+          ordered_qty: 3,
+          received_qty: 3,
+          batches: [
+            {
+              supplier_batch: `SB-SHELF-${suffix}`,
+              internal_lot: `LOT-SHELF-${suffix}`,
+              manufacture_date: "2026-11-20",
+              quantity: 2,
+              unit: "case"
+            },
+            {
+              supplier_batch: `SB-EXPLICIT-${suffix}`,
+              internal_lot: `LOT-EXPLICIT-${suffix}`,
+              expiry_date: "2027-02-10",
+              quantity: 1,
+              unit: "case"
+            }
+          ]
+        }
+      ]
+    }),
+    { params: { id: sid } }
+  );
+
+  assert.equal(recvRes.status, 200);
+  const recvData = await recvRes.json();
+  const derived = recvData.batches.find((b: { internal_lot: string }) => b.internal_lot === `LOT-SHELF-${suffix}`);
+  const explicit = recvData.batches.find((b: { internal_lot: string }) => b.internal_lot === `LOT-EXPLICIT-${suffix}`);
+
+  // Seeded shelf life for SKU-SAL-001 is 7 days, counted from manufacture date.
+  assert.equal(derived?.expiry_date, "2026-11-27");
+  assert.equal(explicit?.expiry_date, "2027-02-10");
+});

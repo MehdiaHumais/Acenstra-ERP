@@ -7,7 +7,6 @@ import {
   History,
   KeyRound,
   Loader2,
-  Mail,
   Plus,
   QrCode,
   RefreshCw,
@@ -18,9 +17,6 @@ import {
   Trash2,
   UserCog,
   Users,
-  UserPlus,
-  Send,
-  CheckCircle2,
 } from "lucide-react";
 import { Badge, SectionHeader, StatRow, Surface } from "@/components/ui";
 import { Can, ViewOnlyBadge, invalidateAuthorizationCache } from "@/components/access-gate";
@@ -93,17 +89,6 @@ interface SecurityEvent {
   entity_id: string;
   ip_address: string | null;
   created_at: string;
-}
-
-interface InvitationRow {
-  id: string;
-  email: string;
-  name: string;
-  roles: string[];
-  status: "pending" | "expired" | "revoked" | "accepted";
-  created_at: string;
-  expires_at: string;
-  invited_by_name: string | null;
 }
 
 type Tab = "users" | "roles" | "permissions" | "approvals" | "security";
@@ -203,26 +188,8 @@ export function AccessControlWorkbench() {
   const [selectedUser, setSelectedUser] = useState<AccessUser | null>(null);
   const [barcodeUser, setBarcodeUser] = useState<AccessUser | null>(null);
 
-  const [newUser, setNewUser] = useState({
-    name: "",
-    email: "",
-    role: "picker",
-    warehouse: "Milan Cold Hub",
-    store_id: "",
-    warehouseScope: "",
-    storeScope: "",
-  });
-  const [createMode, setCreateMode] = useState<"invite" | "manual">("invite");
-  const [inviteResult, setInviteResult] = useState<{ url: string; email: string; expires_at: string; delivery: string } | null>(null);
-  const [manualResult, setManualResult] = useState<{ password: string; email: string; name: string } | null>(null);
-  const [invitations, setInvitations] = useState<InvitationRow[]>([]);
-  const [invitesLoading, setInvitesLoading] = useState(false);
-  const [inviteSearch, setInviteSearch] = useState("");
-  const [inviteStatus, setInviteStatus] = useState<"" | "pending" | "expired" | "revoked" | "accepted">("");
-  const [copiedOnce, setCopiedOnce] = useState<"invite" | "manual" | null>(null);
   const [pendingAccessAction, setPendingAccessAction] = useState<
     | { kind: "delete_user"; user: AccessUser }
-    | { kind: "revoke_invite"; invitation: InvitationRow }
     | { kind: "deactivate_role"; role: AccessRole }
     | null
   >(null);
@@ -293,188 +260,23 @@ export function AccessControlWorkbench() {
     }
   }, []);
 
-  const loadInvitations = useCallback(async () => {
-    setInvitesLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (inviteSearch) params.set("search", inviteSearch);
-      if (inviteStatus) params.set("status", inviteStatus);
-      params.set("limit", "50");
-      const data = await api<{ invitations: InvitationRow[]; total: number }>(`/api/v1/admin/invitations?${params.toString()}`);
-      setInvitations(Array.isArray(data?.invitations) ? data.invitations : []);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setInvitesLoading(false);
-    }
-  }, [inviteSearch, inviteStatus]);
-
   useEffect(() => {
     loadRoles();
     loadMatrix();
   }, [loadRoles, loadMatrix]);
 
   useEffect(() => {
-    if (tab === "users") {
-      loadUsers();
-      loadInvitations();
-    }
+    if (tab === "users") loadUsers();
     if (tab === "roles") loadRoles();
     if (tab === "permissions") loadMatrix();
     if (tab === "approvals") loadThresholds();
     if (tab === "security") loadEvents();
-  }, [tab, loadUsers, loadRoles, loadMatrix, loadThresholds, loadEvents, loadInvitations]);
+  }, [tab, loadUsers, loadRoles, loadMatrix, loadThresholds, loadEvents]);
 
   const flash = (message: string) => {
     setNotice(message);
     setError(null);
     window.setTimeout(() => setNotice(null), 3200);
-  };
-
-  const buildScopes = (): Record<string, string[]> => {
-    const scopes: Record<string, string[]> = {};
-    if (newUser.warehouseScope) scopes.warehouse = [newUser.warehouseScope];
-    if (newUser.storeScope) {
-      scopes.store = [newUser.storeScope];
-      scopes.customer = [newUser.storeScope];
-    }
-    return scopes;
-  };
-
-  const createInvitation = async () => {
-    if (!newUser.name.trim() || !newUser.email.trim()) {
-      setError("Full name and a valid email are required to send an invitation.");
-      return;
-    }
-    try {
-      const created = await api<{
-        invite_url: string | null;
-        invitation: InvitationRow;
-        email_delivery?: string;
-        email_error?: { code?: string; message?: string } | null;
-      }>(
-        "/api/v1/admin/invitations",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: newUser.name.trim(),
-            email: newUser.email.trim(),
-            roles: [newUser.role],
-            warehouse: newUser.warehouse || "Milan Cold Hub",
-            store_id: newUser.store_id || null,
-            scopes: buildScopes(),
-          }),
-        }
-      );
-      setInviteResult({
-        url: created.invite_url ?? `${window.location.origin}/invite/<token>`,
-        email: newUser.email.trim(),
-        expires_at: created.invitation?.expires_at ?? "",
-        delivery: created.email_delivery ?? "smtp_not_configured",
-      });
-      setNewUser({ ...newUser, name: "", email: "", warehouseScope: "", storeScope: "", store_id: "" });
-      if (created.email_delivery === "smtp_sent") {
-        flash(
-          `Invitation email sent to ${newUser.email.trim()}. Share the backup link if needed — expires in 72 hours.`
-        );
-      } else if (created.email_delivery === "send_failed") {
-        const hint = created.email_error?.message;
-        flash(
-          `Email could not be delivered${hint ? ` — ${hint}` : ""}. Share the invitation link directly; it expires in 72 hours.`
-        );
-      } else {
-        flash(
-          "Invitation created — email is not configured on the server; share the link directly (expires in 72 hours)."
-        );
-      }
-      loadInvitations();
-      loadEvents();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const createManualAccount = async () => {
-    if (!newUser.name.trim() || !newUser.email.trim()) {
-      setError("Full name and a valid email are required to create an account.");
-      return;
-    }
-    try {
-      const created = await api<{ id: string; email: string; temporary_password: string }>(
-        "/api/v1/admin/users/manual",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: newUser.name.trim(),
-            email: newUser.email.trim(),
-            roles: [newUser.role],
-            warehouse: newUser.warehouse || "Milan Cold Hub",
-            store_id: newUser.store_id || null,
-            scopes: buildScopes(),
-          }),
-        }
-      );
-      setManualResult({ password: created.temporary_password, email: created.email, name: newUser.name.trim() });
-      setNewUser({ ...newUser, name: "", email: "", warehouseScope: "", storeScope: "", store_id: "" });
-      flash("Account created. Share the temporary password — it will never be shown again.");
-      loadUsers();
-      loadEvents();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const resendInvitation = async (id: string) => {
-    try {
-      const created = await api<{
-        invite_url: string | null;
-        invitation: InvitationRow;
-        email_delivery?: string;
-        email_error?: { code?: string; message?: string } | null;
-      }>(
-        `/api/v1/admin/invitations/${id}`,
-        { method: "POST", body: JSON.stringify({ action: "resend" }) }
-      );
-      setInviteResult({
-        url: created.invite_url ?? `${window.location.origin}/invite/<token>`,
-        email: created.invitation?.email ?? "",
-        expires_at: created.invitation?.expires_at ?? "",
-        delivery: created.email_delivery ?? "smtp_not_configured",
-      });
-      if (created.email_delivery === "smtp_sent") {
-        flash(`Invitation email re-sent to ${created.invitation?.email ?? "the recipient"}.`);
-      } else if (created.email_delivery === "send_failed") {
-        const hint = created.email_error?.message;
-        flash(`Email could not be delivered${hint ? ` — ${hint}` : ""}. Share the link directly.`);
-      } else {
-        flash("Invitation re-created — email is not configured on the server; share the link directly.");
-      }
-      loadInvitations();
-      loadEvents();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const revokeInvitation = async (id: string) => {
-    try {
-      await api(`/api/v1/admin/invitations/${id}`, { method: "POST", body: JSON.stringify({ action: "revoke" }) });
-      setInvitations((current) => current.map((inv) => (inv.id === id ? { ...inv, status: "revoked" } : inv)));
-      flash("Invitation revoked.");
-      loadEvents();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const copyText = async (text: string, kind: "invite" | "manual") => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedOnce(kind);
-      window.setTimeout(() => setCopiedOnce(null), 2000);
-    } catch {
-      setError("Could not copy to the clipboard.");
-    }
   };
 
   const saveUser = async () => {
@@ -818,243 +620,6 @@ export function AccessControlWorkbench() {
               </table>
             </div>
 
-            {/* ---------------- Invite / Manual onboarding (two methods) ---------------- */}
-            <div className="rounded-lg border border-border p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <UserPlus className="h-4 w-4" /> Create account
-                </h3>
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-                  <button
-                    type="button"
-                    onClick={() => setCreateMode("invite")}
-                    className={cn(
-                      "rounded-md px-3 py-1.5 text-[11px] font-semibold transition-colors",
-                      createMode === "invite" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    <Mail className="mr-1 inline h-3.5 w-3.5" /> Invite by email
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCreateMode("manual")}
-                    className={cn(
-                      "rounded-md px-3 py-1.5 text-[11px] font-semibold transition-colors",
-                      createMode === "manual" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    <KeyRound className="mr-1 inline h-3.5 w-3.5" /> Create manually
-                  </button>
-                </div>
-              </div>
-
-              {createMode === "invite" && (
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  Sends an expiring invitation link (72 h). This deployment has no SMTP/email service — the link is shown to you once to deliver through your own secure channel.
-                </p>
-              )}
-              {createMode === "manual" && (
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  Creates the account immediately with a system-generated temporary password. The employee must set a new password on first sign-in.
-                </p>
-              )}
-
-              <div className="mt-3 grid gap-3 md:grid-cols-3">
-                <Field label="Full name">
-                  <input
-                    value={newUser.name}
-                    onChange={(event) => setNewUser({ ...newUser, name: event.target.value })}
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="Email">
-                  <input
-                    type="email"
-                    value={newUser.email}
-                    onChange={(event) => setNewUser({ ...newUser, email: event.target.value })}
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="Primary role">
-                  <select
-                    value={newUser.role}
-                    onChange={(event) => setNewUser({ ...newUser, role: event.target.value })}
-                    className={inputClass}
-                  >
-                    {roles
-                      .filter((role) => role.active)
-                      .map((role) => (
-                        <option key={role.code} value={role.code}>
-                          {role.name}
-                        </option>
-                      ))}
-                  </select>
-                </Field>
-                <Field label="Warehouse">
-                  <input
-                    value={newUser.warehouse}
-                    onChange={(event) => setNewUser({ ...newUser, warehouse: event.target.value })}
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="Store / customer ID">
-                  <input
-                    value={newUser.store_id}
-                    onChange={(event) => setNewUser({ ...newUser, store_id: event.target.value })}
-                    className={inputClass}
-                  />
-                </Field>
-                <Field label="Warehouse scope" hint="Leave blank for default.">
-                  <input
-                    value={newUser.warehouseScope}
-                    onChange={(event) => setNewUser({ ...newUser, warehouseScope: event.target.value })}
-                    className={inputClass}
-                  />
-                </Field>
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Can permission="users.manage" mode="disable">
-                  {createMode === "invite" ? (
-                    <button type="button" onClick={createInvitation} className="btn btn-primary btn-sm gap-1.5">
-                      <Send className="h-3.5 w-3.5" /> Send invitation
-                    </button>
-                  ) : (
-                    <button type="button" onClick={createManualAccount} className="btn btn-primary btn-sm gap-1.5">
-                      <UserPlus className="h-3.5 w-3.5" /> Create account
-                    </button>
-                  )}
-                </Can>
-              </div>
-
-              {/* One-time invitation link reveal */}
-              {inviteResult && (
-                <div className={cn(
-                  "mt-3 rounded-lg border p-3",
-                  inviteResult.delivery === "smtp_sent" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"
-                )}>
-                  <p className={cn("flex items-center gap-1.5 text-xs font-semibold", inviteResult.delivery === "smtp_sent" ? "text-emerald-900" : "text-amber-900")}>
-                    <CheckCircle2 className="h-4 w-4" /> {inviteResult.delivery === "smtp_sent" ? `Email sent to ${inviteResult.email}` : `Invitation for ${inviteResult.email}` + (inviteResult.delivery === "send_failed" ? " — email could NOT be delivered" : " — email not configured")}
-                  </p>
-                  <div className="mt-2 flex items-center gap-2">
-                    <input readOnly value={inviteResult.url} className="input flex-1 font-mono text-[11px]" onFocus={(event) => event.target.select()} />
-                    <button type="button" className="btn btn-secondary btn-sm shrink-0 gap-1" onClick={() => copyText(inviteResult.url, "invite")}>
-                      <Copy className="h-3.5 w-3.5" /> {copiedOnce === "invite" ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[10px] text-emerald-800">
-                    {inviteResult.delivery === "smtp_sent"
-                      ? `Invitation email delivered to ${inviteResult.email}. Expires: ${inviteResult.expires_at || "in 72 hours"}.`
-                      : `Expires: ${inviteResult.expires_at || "in 72 hours"}. Share via Teams, email or SMS — never post it publicly.`}
-                  </p>
-                  <button type="button" className="mt-2 text-[10px] font-semibold text-emerald-900 underline" onClick={() => setInviteResult(null)}>
-                    Dismiss
-                  </button>
-                </div>
-              )}
-
-              {/* One-time temporary password reveal */}
-              {manualResult && (
-                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                  <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                    <ShieldCheck className="h-4 w-4" /> Account for {manualResult.email} — temporary password (shown once)
-                  </p>
-                  <div className="mt-2 flex items-center gap-2">
-                    <input readOnly value={manualResult.password} className="input flex-1 font-mono text-[12px] tracking-wider" onFocus={(event) => event.target.select()} />
-                    <button type="button" className="btn btn-secondary btn-sm shrink-0 gap-1" onClick={() => copyText(manualResult.password, "manual")}>
-                      <Copy className="h-3.5 w-3.5" /> {copiedOnce === "manual" ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[10px] text-amber-800">Employee must set a new password on first sign-in. Never store or email this password — hand it over in person or by phone.</p>
-                  <button type="button" className="mt-2 text-[10px] font-semibold text-amber-900 underline" onClick={() => setManualResult(null)}>
-                    Dismiss
-                  </button>
-                </div>
-              )}
-
-              {/* Invitations list */}
-              <div className="mt-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Pending & past invitations</h4>
-                  <div className="flex items-center gap-2">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
-                      <input
-                        value={inviteSearch}
-                        onChange={(event) => setInviteSearch(event.target.value)}
-                        placeholder="Search email or name…"
-                        className="h-8 w-44 rounded-lg border border-input bg-background pl-7 pr-2 text-[11px] outline-none"
-                      />
-                    </div>
-                    <select
-                      value={inviteStatus}
-                      onChange={(event) => setInviteStatus(event.target.value as typeof inviteStatus)}
-                      className="h-8 rounded-lg border border-input bg-background px-2 text-[11px] outline-none"
-                    >
-                      <option value="">All statuses</option>
-                      <option value="pending">Pending Invitation</option>
-                      <option value="expired">Invitation Expired</option>
-                      <option value="revoked">Revoked</option>
-                      <option value="accepted">Accepted</option>
-                    </select>
-                    <button type="button" onClick={loadInvitations} className="rounded-md border border-border p-1.5 text-muted-foreground hover:text-foreground" title="Refresh">
-                      <RefreshCw className={cn("h-3.5 w-3.5", invitesLoading && "animate-spin")} />
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-border">
-                  <table className="data-table text-[11px]">
-                    <thead>
-                      <tr>
-                        <th>Invitee</th><th>Role(s)</th><th>Status</th><th>Expires</th><th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {invitations.map((inv) => (
-                        <tr key={inv.id}>
-                          <td>
-                            <span className="font-medium">{inv.name}</span><br />
-                            <span className="text-muted-foreground">{inv.email}</span>
-                          </td>
-                          <td>{inv.roles.join(", ")}</td>
-                          <td>
-                            <span className={cn(
-                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                              inv.status === "pending" && "border-amber-300 bg-amber-50 text-amber-800",
-                              inv.status === "expired" && "border-slate-300 bg-slate-100 text-slate-700",
-                              inv.status === "revoked" && "border-red-300 bg-red-50 text-red-700",
-                              inv.status === "accepted" && "border-emerald-300 bg-emerald-50 text-emerald-800"
-                            )}>
-                              {inv.status === "pending" ? "Pending Invitation" : inv.status === "expired" ? "Invitation Expired" : inv.status === "revoked" ? "Revoked" : "Accepted"}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap">{new Date(inv.expires_at).toLocaleString()}</td>
-                          <td className="whitespace-nowrap text-right">
-                            {inv.status === "pending" && (
-                              <div className="flex items-center justify-end gap-1">
-                                <button type="button" title="Resend (new link, 72h)" className="rounded-md border border-border p-1 text-muted-foreground hover:text-foreground" onClick={() => resendInvitation(inv.id)}>
-                                  <RefreshCw className="h-3.5 w-3.5" />
-                                </button>
-                                <button type="button" title="Revoke invitation" className="rounded-md border border-border p-1 text-muted-foreground hover:text-destructive" onClick={() => setPendingAccessAction({ kind: "revoke_invite", invitation: inv })}>
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                      {invitations.length === 0 && (
-                        <tr>
-                          <td colSpan={5} className="px-3 py-4 text-center text-muted-foreground">
-                            No invitations yet.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
           </div>
         </Surface>
       )}
@@ -1420,23 +985,15 @@ export function AccessControlWorkbench() {
         title={
           pendingAccessAction?.kind === "delete_user"
             ? `Delete ${pendingAccessAction.user.email}?`
-            : pendingAccessAction?.kind === "revoke_invite"
-              ? "Revoke invitation?"
-              : "Deactivate role?"
+            : "Deactivate role?"
         }
         description={
           pendingAccessAction?.kind === "delete_user"
             ? "The account is removed from active login but retained in audit history. Active sessions are revoked."
-            : pendingAccessAction?.kind === "revoke_invite"
-              ? `The invite link for ${pendingAccessAction.invitation.email} will stop working immediately.`
-              : `${pendingAccessAction?.role.name ?? "This role"} will no longer be assignable. Existing assignments are not changed.`
+            : `${pendingAccessAction?.role.name ?? "This role"} will no longer be assignable. Existing assignments are not changed.`
         }
         confirmLabel={
-          pendingAccessAction?.kind === "delete_user"
-            ? "Delete account"
-            : pendingAccessAction?.kind === "revoke_invite"
-              ? "Revoke invitation"
-              : "Deactivate role"
+          pendingAccessAction?.kind === "delete_user" ? "Delete account" : "Deactivate role"
         }
         onCancel={() => setPendingAccessAction(null)}
         onConfirm={async () => {
@@ -1444,7 +1001,6 @@ export function AccessControlWorkbench() {
           setPendingAccessAction(null);
           if (!pending) return;
           if (pending.kind === "delete_user") await deleteUser(pending.user);
-          else if (pending.kind === "revoke_invite") await revokeInvitation(pending.invitation.id);
           else await deactivateRole(pending.role);
         }}
       />

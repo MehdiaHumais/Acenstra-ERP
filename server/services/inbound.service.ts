@@ -45,6 +45,20 @@ function dateOnly(value: unknown): string | null {
   return text.slice(0, 10);
 }
 
+/** Add whole days to a YYYY-MM-DD date without shifting with local timezone. */
+function addDays(value: string | null, days: number): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function productShelfLifeDays(prod: Record<string, unknown> | undefined): number {
+  const days = num(prod?.shelf_life_days, 0);
+  return days > 0 ? days : 30;
+}
+
 function isoDateTimeOrDate(value: unknown): string | null {
   if (!value) return null;
   const text = String(value).trim();
@@ -663,7 +677,7 @@ export function receiveGoods(actor: AuthenticatedUser, id: string, input: Record
       const it = raw as Record<string, unknown>;
       const sku = str(it.sku);
       if (!sku) throw new ApiError(400, "INVALID_INPUT", "sku is required for each item.");
-      const prod = db.prepare("SELECT name, catch_weight, case_weight_kg, unit_weight_kg, weight_tolerance_pct FROM products WHERE sku = ?").get(sku) as Record<string, unknown> | undefined;
+      const prod = db.prepare("SELECT name, catch_weight, case_weight_kg, unit_weight_kg, weight_tolerance_pct, shelf_life_days FROM products WHERE sku = ?").get(sku) as Record<string, unknown> | undefined;
       const productName = str(it.product_name || (prod ? prod.name : null) || sku);
       const orderedQty = num(it.ordered_qty);
       const receivedQty = num(it.received_qty);
@@ -720,8 +734,20 @@ export function receiveGoods(actor: AuthenticatedUser, id: string, input: Record
       const batches = Array.isArray(it.batches) ? it.batches : [];
       for (const rawBatch of batches) {
         const b = rawBatch as Record<string, unknown>;
-        const { supplierBatch, internalLot, expiry, manufacture, quantity, unit } = validateBatch(b);
         const receivedDate = dateOnly(b.received_date) || today();
+        const manufactureForExpiry = dateOnly(b.manufacture_date);
+
+        // Expiry is lot-level truth. When the operator does not supply it,
+        // derive it from the product's configured shelf life: manufacturing
+        // date when known, otherwise the receipt date. Explicit dates are
+        // never overwritten.
+        if (!dateOnly(b.expiry_date)) {
+          const baseDate = manufactureForExpiry || receivedDate;
+          const derivedExpiry = addDays(baseDate, productShelfLifeDays(prod));
+          if (derivedExpiry) b.expiry_date = derivedExpiry;
+        }
+
+        const { supplierBatch, internalLot, expiry, manufacture, quantity, unit } = validateBatch(b);
         const origin = nullableStr(b.origin);
         const storage = nullableStr(b.storage);
 
