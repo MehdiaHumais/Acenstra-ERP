@@ -654,6 +654,21 @@ describe("Module 12 - Management and AI Control Tower Test Suite", () => {
       assert.equal(typeof chatJson.liveStats.totalOrders, "number");
     });
 
+    it("should answer executive prompts through the decision-focused persona", async () => {
+      const chatReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ceoToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Give me the executive KPI brief" }),
+      });
+      const chatRes = await postAiChatRoute(chatReq);
+      assert.equal(chatRes.status, 200);
+      const chatJson = await chatRes.json();
+      assert.equal(chatJson.provider, "ascentra_executive_data");
+      assert.match(chatJson.reply, /Executive KPI brief/i);
+      assert.match(chatJson.reply, /Revenue:/i);
+      assert.match(chatJson.reply, /Read-only brief/i);
+    });
+
     it("should reject executive chat for users without the permission and unauthenticated callers", async () => {
       const forbiddenReq = new NextRequest("http://localhost:3000/api/v1/management/ai/chat", {
         method: "POST",

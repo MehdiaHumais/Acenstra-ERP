@@ -1092,10 +1092,10 @@ export function ManagementAiWorkbench() {
                     Executive AI Copilot
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    Ask follow-up questions in one conversation. Answers are grounded in live ERP data and the assistant stays read-only.
+                    Decision-focused briefs from live KPIs, demand forecasts and the review queue. Read-only by design — this copilot never approves or executes an action.
                   </p>
                 </div>
-                <Badge tone="brand">Live Grounded</Badge>
+                <Badge tone="brand">Read-Only Decision Brief</Badge>
               </div>
 
               <ErpChatAssistant
@@ -1103,6 +1103,7 @@ export function ManagementAiWorkbench() {
                 endpoint="/api/v1/management/ai/chat"
                 listenForOpenEvent={false}
                 title="Executive Copilot"
+                persona="executive"
               />
             </div>
           )}

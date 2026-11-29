@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json(await askErpAssistant(messages));
+    return NextResponse.json(await askErpAssistant(messages, "executive"));
   } catch (err) {
     return handleApiError(err);
   }

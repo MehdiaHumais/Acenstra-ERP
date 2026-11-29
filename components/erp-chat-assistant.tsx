@@ -34,20 +34,79 @@ interface LiveStats {
   activeRecalls: number;
 }
 
-const QUICK_PROMPTS = [
-  "How does this system work?",
-  "What are our latest orders?",
-  "Who are our active customers?",
-  "Are any products expired or expiring soon?",
-  "Explain FEFO & cold chain",
-  "How does SdI invoicing work?",
-];
+export type ErpChatPersona = "operations" | "executive";
+
+interface LiveCounter {
+  key: keyof LiveStats;
+  label: string;
+  icon: typeof Users;
+}
+
+interface ChatPersonaConfig {
+  welcome: string;
+  reset: string;
+  quickPrompts: string[];
+  badge: string;
+  subtitle: string;
+  placeholder: string;
+  typing: string;
+  counters: LiveCounter[];
+}
+
+const PERSONA_CONFIG: Record<ErpChatPersona, ChatPersonaConfig> = {
+  operations: {
+    welcome:
+      "Hello! I am your **Ascentra ERP Assistant**.\n\n" +
+      "I have real-time access to the database and system workflows. Ask me anything about our **customers**, **orders**, **inventory stock**, or how any specific feature works!",
+    reset: "Chat cleared. What would you like to know about Ascentra ERP or live orders?",
+    quickPrompts: [
+      "How does this system work?",
+      "What are our latest orders?",
+      "Who are our active customers?",
+      "Are any products expired or expiring soon?",
+      "Explain FEFO & cold chain",
+      "How does SdI invoicing work?",
+    ],
+    badge: "Live Grounded",
+    subtitle: "Powered by OmniRoute & Real-Time ERP Data",
+    placeholder: "Ask how a page works or check orders...",
+    typing: "Querying live ERP & OmniRoute...",
+    counters: [
+      { key: "totalCustomers", label: "Customers", icon: Users },
+      { key: "totalOrders", label: "Orders", icon: ShoppingBag },
+      { key: "totalProducts", label: "Products", icon: Package },
+    ],
+  },
+  executive: {
+    welcome:
+      "Hello. I'm your **Executive Copilot**.\n\n" +
+      "I brief leadership from live ERP data: **KPIs**, **depletion risk**, **open anomalies**, and **replenishment proposals**. I stay read-only — consequential actions need human approval.",
+    reset: "Briefing cleared. Ask for a KPI summary, forecast risk, anomaly review or replenishment proposal.",
+    quickPrompts: [
+      "Give me the executive KPI brief",
+      "Which SKUs have depletion risk?",
+      "What needs management review?",
+      "What should we reorder?",
+      "Show revenue and margin performance",
+    ],
+    badge: "Read-Only Decision Brief",
+    subtitle: "CEO KPIs · Demand Risk · Governance-Ready Proposals",
+    placeholder: "Ask for a KPI brief, forecast risk or review queue...",
+    typing: "Building a read-only executive brief from live ERP data...",
+    counters: [
+      { key: "totalOrders", label: "Orders", icon: ShoppingBag },
+      { key: "totalCustomers", label: "Customers", icon: Users },
+      { key: "totalLots", label: "Lots", icon: Layers },
+    ],
+  },
+};
 
 interface ErpChatAssistantProps {
   mode?: "drawer" | "inline";
   endpoint?: string;
   listenForOpenEvent?: boolean;
   title?: string;
+  persona?: ErpChatPersona;
 }
 
 export function ErpChatAssistant({
@@ -55,7 +114,9 @@ export function ErpChatAssistant({
   endpoint = "/api/v1/ai/assistant",
   listenForOpenEvent = true,
   title = "Ascentra AI Assistant",
+  persona = "operations",
 }: ErpChatAssistantProps) {
+  const config = PERSONA_CONFIG[persona];
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isOpen = mode === "inline" || drawerOpen;
@@ -66,9 +127,7 @@ export function ErpChatAssistant({
     {
       id: "welcome-1",
       role: "assistant",
-      content:
-        "Hello! I am your **Ascentra ERP Assistant**.\n\n" +
-        "I have real-time access to the database and system workflows. Ask me anything about our **customers**, **orders**, **inventory stock**, or how any specific feature works!",
+      content: config.welcome,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     },
   ]);
@@ -209,7 +268,7 @@ export function ErpChatAssistant({
       {
         id: "welcome-reset",
         role: "assistant",
-        content: "Chat cleared. What would you like to know about Ascentra ERP or live orders?",
+        content: config.reset,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       },
     ]);
@@ -317,12 +376,10 @@ export function ErpChatAssistant({
                 <div className="flex items-center gap-2">
                   <h3 className="text-xs font-bold tracking-tight">{title}</h3>
                   <span className="hidden items-center gap-1 rounded-full border border-marine-steelLight/40 bg-marine-steel/30 px-2 py-0.5 text-[9px] font-semibold text-marine-ice sm:inline-flex">
-                    <span className="h-1.5 w-1.5 rounded-full bg-marine-steelLight animate-pulse" /> Live Grounded
+                    <span className="h-1.5 w-1.5 rounded-full bg-marine-steelLight animate-pulse" /> {config.badge}
                   </span>
                 </div>
-                <p className="text-[10px] text-marine-ice/70">
-                  Powered by OmniRoute & Real-Time ERP Data
-                </p>
+                <p className="text-[10px] text-marine-ice/70">{config.subtitle}</p>
               </div>
             </div>
 
@@ -351,15 +408,11 @@ export function ErpChatAssistant({
           {/* LIVE SYSTEM DATA COUNTERS STRIP */}
           {liveStats && (
             <div className="scrollbar-thin flex items-center gap-3 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/40 px-3.5 py-1.5 text-[11px] text-muted-foreground sm:justify-between sm:gap-0">
-              <span className="flex items-center gap-1 font-medium">
-                <Users className="h-3 w-3 text-primary" /> {liveStats.totalCustomers} Customers
-              </span>
-              <span className="flex items-center gap-1 font-medium">
-                <ShoppingBag className="h-3 w-3 text-primary" /> {liveStats.totalOrders} Orders
-              </span>
-              <span className="flex items-center gap-1 font-medium">
-                <Package className="h-3 w-3 text-primary" /> {liveStats.totalProducts} Products
-              </span>
+              {config.counters.map(({ key, label, icon: CounterIcon }) => (
+                <span key={key} className="flex items-center gap-1 font-medium">
+                  <CounterIcon className="h-3 w-3 text-primary" /> {liveStats[key]} {label}
+                </span>
+              ))}
             </div>
           )}
 
@@ -394,7 +447,7 @@ export function ErpChatAssistant({
               <div className="mr-auto flex items-center gap-2 rounded-2xl bg-card border border-border px-4 py-2.5 shadow-sm">
                 <Bot className="h-3.5 w-3.5 text-primary animate-pulse" />
                 <span className="text-[11px] text-muted-foreground font-medium">
-                  Querying live ERP & OmniRoute...
+                  {config.typing}
                 </span>
                 <span className="flex gap-1">
                   <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce [animation-delay:-0.3s]" />
@@ -409,7 +462,7 @@ export function ErpChatAssistant({
           {/* QUICK PROMPT CHIPS */}
           <div className="border-t border-border bg-card/60 px-3 py-2">
             <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar text-[11px]">
-              {QUICK_PROMPTS.map((q) => (
+              {config.quickPrompts.map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -436,7 +489,7 @@ export function ErpChatAssistant({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask how a page works or check orders..."
+              placeholder={config.placeholder}
               disabled={isLoading}
               className="flex-1 rounded-xl border border-border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
             />

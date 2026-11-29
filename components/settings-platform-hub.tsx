@@ -30,18 +30,16 @@ import {
   ShieldCheck,
   Sparkles,
   Store,
-  Users,
 } from "lucide-react";
 import { JourneyFlow } from "@/components/journey-flow";
 import { PageHeading } from "@/components/page-heading";
 import { SettingsTools } from "@/components/settings-tools";
-import { AccessControlWorkbench } from "@/components/access-control-workbench";
 import { Can, ViewOnlyBadge } from "@/components/access-gate";
 import { Badge, SectionHeader, StatRow, Surface } from "@/components/ui";
 import { emptyOverview } from "@/lib/empty-data";
 import { cn } from "@/lib/format";
 
-export type SettingsHubTab = "settings" | "access_control" | "crm_workforce" | "architecture";
+export type SettingsHubTab = "settings" | "crm_workforce" | "architecture";
 
 interface FunctionalScopeItem {
   domain: string;
@@ -873,19 +871,6 @@ export function SettingsPlatformHub({
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("access_control")}
-          className={cn(
-            "flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all",
-            activeTab === "access_control"
-              ? "bg-primary text-primary-foreground shadow-sm"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-        >
-          <Users className="h-3.5 w-3.5" />
-          Users<span className="hidden sm:inline">, Roles, Permissions & Security</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setActiveTab("settings")}
           className={cn(
             "flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all",
@@ -899,8 +884,6 @@ export function SettingsPlatformHub({
         </button>
       </div>
 
-      {activeTab === "access_control" && <AccessControlWorkbench />}
-
       {/* TAB 1: SECURITY, RBAC, DR DRILL & DATA MIGRATION */}
       {activeTab === "settings" && (
         <div className="space-y-5">
@@ -909,7 +892,7 @@ export function SettingsPlatformHub({
               <SectionHeader
                 eyebrow="Identity & access"
                 title="MFA and segregation of duties"
-                description="Multi-factor authentication, role-based permissions, maker-checker approval and restricted privileged access."
+                description="Access enforcement and policy reference. Manage users, roles and permissions in Administration; this page documents the controls."
               />
               <div className="p-5">
                 <StatRow label="MFA enforcement" value="TOTP + recovery codes for privileged roles" tone="ok" />

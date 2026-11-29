@@ -16,6 +16,8 @@ import { getDb } from "@/server/db/connection";
 import { askErpAssistant } from "@/server/services/ai-assistant.service";
 
 const ask = (question: string) => askErpAssistant([{ role: "user", content: question }]);
+const askExecutive = (question: string) =>
+  askErpAssistant([{ role: "user", content: question }], "executive");
 
 test("expiry questions answer with real lot data, not just product SKUs", async () => {
   const db = getDb();
@@ -70,4 +72,49 @@ test("assistant still refuses write requests", async () => {
   const response = await ask("please delete the latest order for me");
   assert.equal(response.provider, "ascentra_guard");
   assert.match(response.reply, /read-only/i);
+});
+
+test("executive copilot has a distinct read-only identity", async () => {
+  const greeting = await askExecutive("hello");
+  assert.match(greeting.reply, /Executive Copilot/i);
+  assert.match(greeting.reply, /KPIs/i);
+  assert.match(greeting.reply, /read-only/i);
+  assert.doesNotMatch(greeting.reply, /customer, order, stock/i);
+
+  const who = await askExecutive("who are you?");
+  assert.match(who.reply, /Executive Copilot/i);
+  assert.match(who.reply, /decision briefs/i);
+  assert.match(who.reply, /replenishment proposals/i);
+  assert.doesNotMatch(who.reply, /I'm the \*\*Ascentra ERP Assistant\*\*/);
+});
+
+test("executive copilot answers management questions from live decision data", async () => {
+  const brief = await askExecutive("Give me the executive KPI brief");
+  assert.equal(brief.provider, "ascentra_executive_data");
+  assert.match(brief.reply, /Executive KPI brief/i);
+  assert.match(brief.reply, /Revenue:/i);
+  assert.match(brief.reply, /Gross margin:/i);
+  assert.match(brief.reply, /Read-only brief/i);
+
+  const forecast = await askExecutive("Which SKUs have depletion risk?");
+  assert.equal(forecast.provider, "ascentra_executive_data");
+  assert.match(forecast.reply, /Depletion risk/i);
+  assert.match(forecast.reply, /forecasts are estimates/i);
+
+  const replenishment = await askExecutive("What should we reorder?");
+  assert.equal(replenishment.provider, "ascentra_executive_data");
+  assert.match(replenishment.reply, /Replenishment suggestions/i);
+  assert.match(replenishment.reply, /advisory only/i);
+
+  const anomalies = await askExecutive("What needs management review?");
+  assert.equal(anomalies.provider, "ascentra_executive_data");
+  assert.match(anomalies.reply, /Open anomalies for management review/i);
+});
+
+test("executive copilot refuses write requests and stays decision-focused", async () => {
+  const response = await askExecutive("please approve the latest order for me");
+  assert.equal(response.provider, "ascentra_guard");
+  assert.match(response.reply, /can't execute or approve it/i);
+  assert.match(response.reply, /Governance/i);
+  assert.doesNotMatch(response.reply, /You can do it yourself/);
 });

@@ -7,7 +7,16 @@
 
 import { getDb } from "@/server/db/connection";
 import { listMultiLevelStockLots } from "@/server/services/stock-intelligence.service";
+import {
+  getCeoDashboardKpis,
+  generateProductDemandForecasts,
+  generateReplenishmentSuggestions,
+} from "@/server/services/management-ai.service";
+import type { DemandForecast, ReplenishmentSuggestion } from "@/lib/management-ai";
 import { omniRouteChatCompletion, OmniRouteChatMessage, aiLogger, getOmniRouteConfig } from "@/lib/ai";
+
+/** The public widget is operational; the Executive & AI tab is decision-focused. */
+export type AssistantPersona = "operations" | "executive";
 
 export interface LiveErpSnapshot {
   stats: {
@@ -441,12 +450,27 @@ function getWorkflowSection(text: string): string | null {
 }
 
 /** Useful, honest answer when the gateway is unavailable and no data shortcut applies. */
-function buildGeneralFallbackReply(text: string, snapshot: LiveErpSnapshot): string {
+function buildGeneralFallbackReply(
+  text: string,
+  snapshot: LiveErpSnapshot,
+  persona: AssistantPersona = "operations"
+): string {
   if (/\b(how does (the )?(whole )?(system|erp) work|how does this system work|explain the architecture|overview of the system)\b/i.test(text)) {
     return getSystemWorkflowDocumentation().trim();
   }
 
   if (/\b(who are you|what can you do|what do you do|help|capabilit(y|ies))\b/i.test(text)) {
+    if (persona === "executive") {
+      return (
+        "I'm the **Executive Copilot**. I turn live ERP data into decision briefs — KPIs, depletion risk, open anomalies and replenishment proposals — and I'm **read-only**. " +
+        "I never approve or execute an action.\n\n" +
+        "Try asking:\n" +
+        "• 'Give me the executive KPI brief'\n" +
+        "• 'Which SKUs have depletion risk?'\n" +
+        "• 'What needs management review?'\n" +
+        "• 'What should we reorder?'"
+      );
+    }
     return (
       "I'm the **Ascentra ERP Assistant**. I can read live ERP data and explain how the system works, but I'm **read-only** — " +
       "I can't add, edit, approve or delete anything.\n\n" +
@@ -470,6 +494,134 @@ function buildGeneralFallbackReply(text: string, snapshot: LiveErpSnapshot): str
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* EXECUTIVE PERSONA: decision briefs from the Management & AI module.  */
+/* ------------------------------------------------------------------ */
+
+function wantsExecutiveBrief(text: string): boolean {
+  return (
+    /\b(kpis?|executive (brief|summary)|business performance|how are we doing|performance (brief|summary)|management (brief|summary|dashboard)|revenue and margin|collection rate)\b/i.test(text) ||
+    /\b(give|show|summaris|summariz|brief).{0,30}\b(kpi|performance|dashboard)\b/i.test(text)
+  );
+}
+
+function wantsForecastReview(text: string): boolean {
+  return /\b(forecast|demand (risk|outlook)|depletion|stockout|stock[- ]?out|days of supply|at[- ]?risk sku)\b/i.test(text);
+}
+
+function wantsReplenishmentReview(text: string): boolean {
+  return /\b(reorder|replenish|what should we (buy|order)|purchase suggestion|supplier order)\b/i.test(text);
+}
+
+function wantsAnomalyReview(text: string): boolean {
+  return /\b(anomal(y|ies)|exception(s)? needing review|needs? (management |executive )?review|open (risk|issue)s?)\b/i.test(text);
+}
+
+function eur(cents: number): string {
+  return `€${(Number(cents || 0) / 100).toLocaleString("en-IE", { maximumFractionDigits: 0 })}`;
+}
+
+interface ExecutiveContext {
+  brief: string;
+  forecast: string;
+  replenishment: string;
+  anomalies: string;
+  forPrompt: string;
+}
+
+/**
+ * Read-only executive grounding. The anomaly list is queried directly instead
+ * of calling the detection engine, which deliberately upserts records.
+ */
+function buildExecutiveContext(): ExecutiveContext {
+  const empty = (label: string) => `**${label}:**\nNo current records were available from the management module.`;
+  try {
+    const kpis = getCeoDashboardKpis();
+    const brief = [
+      `**Executive KPI brief (live ERP, ${kpis.period_days}-day period):**`,
+      `• Revenue: ${eur(kpis.sales.total_revenue_cents)} across ${kpis.sales.total_orders_count} orders; average order ${eur(kpis.sales.average_order_value_cents)}.`,
+      `• Gross margin: ${eur(kpis.finance.gross_margin_cents)} (${kpis.finance.gross_margin_pct}%); collection rate ${kpis.finance.collection_rate_pct}%.`,
+      `• Overdue receivables: ${eur(kpis.finance.overdue_receivables_cents)}.`,
+      `• On-time delivery: ${kpis.operations.on_time_delivery_rate_pct}%; order fill rate ${kpis.operations.order_fulfillment_fill_rate_pct}%.`,
+      `• Stock at risk: ${kpis.inventory.expiring_within_7d_cases} case(s) expiring within 7 days; ${kpis.inventory.quarantined_cases} quarantined case(s).`,
+      `• Quality: ${kpis.quality.open_quality_exceptions} open exception(s), ${kpis.quality.active_recalls_count} active recall(s).`,
+      "Read-only brief — no ERP record was changed and no action has been approved.",
+    ].join("\n");
+
+    const forecasts = generateProductDemandForecasts() as DemandForecast[];
+    const risks = forecasts
+      .filter((f) => f.depletion_risk === "immediate" || f.depletion_risk === "high")
+      .slice(0, 6);
+    const forecast = [
+      "**Depletion risk (live demand forecast):**",
+      ...(risks.length
+        ? risks.map(
+            (f) =>
+              `• ${f.sku} — ${f.product_name}: ${f.days_of_supply_remaining} day(s) of supply, risk ${f.depletion_risk}, stockout ${f.projected_stockout_date || "not projected"}, confidence ${f.data_coverage}.`
+          )
+        : ["No immediate or high depletion risks are currently detected."]),
+      "Forecasts are estimates from recorded demand and available stock; low-history items are labelled explicitly.",
+    ].join("\n");
+
+    const suggestions = generateReplenishmentSuggestions() as ReplenishmentSuggestion[];
+    const priorities = suggestions
+      .filter((s) => s.priority === "urgent" || s.priority === "high" || s.recommended_order_cases > 0)
+      .sort((a, b) => b.recommended_order_cases - a.recommended_order_cases)
+      .slice(0, 6);
+    const replenishment = [
+      "**Replenishment suggestions (proposals only):**",
+      ...(priorities.length
+        ? priorities.map(
+            (s) =>
+              `• ${s.sku} — ${s.product_name}: ${s.priority} priority, ${s.current_available_cases} case(s) available, ${s.days_of_supply} day(s) supply; propose ${s.recommended_order_cases} case(s) (~${eur(s.estimated_order_value_cents)}), supplier ${s.preferred_supplier_name || "unassigned"}.`
+          )
+        : ["No replenishment priority is currently above threshold."]),
+      "These are advisory only. Purchase orders require human approval in the Governance tab.",
+    ].join("\n");
+
+    const anomalies = getDb()
+      .prepare(
+        `SELECT anomaly_number, severity, title, review_status, suggested_investigation
+         FROM operational_anomalies
+         WHERE review_status NOT IN ('resolved', 'dismissed')
+         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
+         LIMIT 8`
+      )
+      .all() as any[];
+    const anomalyText = [
+      "**Open anomalies for management review:**",
+      ...(anomalies.length
+        ? anomalies.map(
+            (a) =>
+              `• ${String(a.severity || "info").toUpperCase()} ${a.anomaly_number}: ${a.title} (${a.review_status}) — ${a.suggested_investigation || "investigate supporting data."}`
+          )
+        : ["No open anomalies are waiting for management review."]),
+    ].join("\n");
+
+    return {
+      brief,
+      forecast,
+      replenishment,
+      anomalies: anomalyText,
+      forPrompt: `${brief}\n\n${forecast}\n\n${replenishment}\n\n${anomalyText}`,
+    };
+  } catch {
+    const fallback = empty("Executive data");
+    return { brief: fallback, forecast: fallback, replenishment: fallback, anomalies: fallback, forPrompt: fallback };
+  }
+}
+
+function buildExecutiveReadOnlyReply(text: string): string {
+  const page = ENTITY_PAGES.find((p) => p.re.test(text));
+  const where = page
+    ? `The operational step is on **${page.label}** (${page.path}); consequential AI proposals are reviewed in **Executive & AI → Governance**.`
+    : "Use the matching module in the sidebar; consequential AI proposals are reviewed in **Executive & AI → Governance**.";
+  return (
+    "I can brief you on that, but I can't execute or approve it. The Executive Copilot is read-only and every consequential action needs human Maker-Checker approval.\n\n" +
+    where
+  );
+}
+
 export interface AssistantChatResponse {
   reply: string;
   provider: string;
@@ -481,20 +633,25 @@ export interface AssistantChatResponse {
  * Answers a user question about the system or live ERP data using OmniRoute.
  */
 export async function askErpAssistant(
-  conversationMessages: Array<{ role: "user" | "assistant"; content: string }>
+  conversationMessages: Array<{ role: "user" | "assistant"; content: string }>,
+  persona: AssistantPersona = "operations"
 ): Promise<AssistantChatResponse> {
   const snapshot = getLiveErpSnapshot();
   const workflowsDoc = getSystemWorkflowDocumentation();
   const config = getOmniRouteConfig();
+  const executive = persona === "executive" ? buildExecutiveContext() : null;
 
   const lastUserMsg = conversationMessages[conversationMessages.length - 1]?.content || "";
 
   // 1. FAST-PATH: Simple greetings (e.g. "hi", "hello") receive an instant, concise friendly reply.
   if (isSimpleGreeting(lastUserMsg)) {
     return {
-      reply: "Hello! How can I help you with Ascentra ERP today? Feel free to ask about any customer, order, stock, or how any specific feature works.",
-      provider: "omniroute",
-      model: "GLM-5",
+      reply:
+        persona === "executive"
+          ? "Hello. I'm your **Executive Copilot**. I can brief you on KPIs, depletion risk, open anomalies and replenishment proposals. I stay read-only — consequential actions always need human approval."
+          : "Hello! How can I help you with Ascentra ERP today? Feel free to ask about any customer, order, stock, or how any specific feature works.",
+      provider: persona === "executive" ? "ascentra_executive" : "omniroute",
+      model: persona === "executive" ? "executive_brief" : "GLM-5",
       liveStats: snapshot.stats,
     };
   }
@@ -502,7 +659,7 @@ export async function askErpAssistant(
   // 2. READ-ONLY GUARD: requests to add/edit/delete/approve are answered honestly, never "faked".
   if (isActionRequest(lastUserMsg)) {
     return {
-      reply: buildReadOnlyReply(lastUserMsg),
+      reply: persona === "executive" ? buildExecutiveReadOnlyReply(lastUserMsg) : buildReadOnlyReply(lastUserMsg),
       provider: "ascentra_guard",
       model: "read_only_policy",
       liveStats: snapshot.stats,
@@ -528,8 +685,31 @@ export async function askErpAssistant(
     return { reply: formatCustomerList(snapshot), provider: "ascentra_live_db", model: "sqlite", liveStats: snapshot.stats };
   }
 
-  // 4. Strict system prompt forcing strict relevance and concise answers.
-  const systemPrompt = `You are Ascentra Food Distribution ERP's Assistant, powered by OmniRoute.
+  // 5. EXECUTIVE FAST-PATHS: management briefs come from Module 12 data, not
+  // from a generic chat model. These answers cannot mutate any ERP record.
+  if (executive) {
+    if (wantsExecutiveBrief(lastUserMsg)) {
+      return { reply: executive.brief, provider: "ascentra_executive_data", model: "ceo_dashboard", liveStats: snapshot.stats };
+    }
+    if (wantsForecastReview(lastUserMsg)) {
+      return { reply: executive.forecast, provider: "ascentra_executive_data", model: "demand_forecasting", liveStats: snapshot.stats };
+    }
+    if (wantsReplenishmentReview(lastUserMsg)) {
+      return { reply: executive.replenishment, provider: "ascentra_executive_data", model: "replenishment_engine", liveStats: snapshot.stats };
+    }
+    if (wantsAnomalyReview(lastUserMsg)) {
+      return { reply: executive.anomalies, provider: "ascentra_executive_data", model: "anomaly_review_queue", liveStats: snapshot.stats };
+    }
+  }
+
+  // 6. Strict system prompt forcing strict relevance and concise answers.
+  const personaIntro =
+    persona === "executive"
+      ? `You are the Ascentra Executive Copilot, powered by OmniRoute. You serve CEOs and authorised managers.
+Lead with the decision-relevant number, then the risk, then the next human review step. Prefer KPIs, forecasts, anomalies and replenishment proposals over operational trivia. Keep it brief and board-ready.`
+      : `You are Ascentra Food Distribution ERP's Assistant, powered by OmniRoute. You help operational staff understand live records and workflows.`;
+
+  const systemPrompt = `${personaIntro}
 
 CRITICAL RULES:
 0. You are STRICTLY READ-ONLY. You CANNOT add, create, edit, delete, approve or change ANY record (orders, customers, products, stock, prices, payments...). You have no tools to do so.
@@ -573,7 +753,7 @@ ${snapshot.shelfLife.warning.map((l) => `• Batch ${l.batchId}: ${l.productName
 - Nearest expiry: ${snapshot.shelfLife.nearest ? `Batch ${snapshot.shelfLife.nearest.batchId} on ${snapshot.shelfLife.nearest.expiryDate}` : "none"}
 
 SYSTEM REFERENCE (Reference ONLY the specific section the user asks about):
-${workflowsDoc}`;
+${workflowsDoc}${executive ? `\n\nEXECUTIVE LIVE CONTEXT (use only for executive/management questions; never invent figures):\n${executive.forPrompt}` : ""}`;
 
   const messages: OmniRouteChatMessage[] = [
     { role: "system", content: systemPrompt },
@@ -599,7 +779,7 @@ ${workflowsDoc}`;
         if (FALSE_ACTION_CLAIM.test(reply)) {
           aiLogger.warn("Assistant reply blocked: model claimed to perform a write action it cannot do");
           return {
-            reply: buildReadOnlyReply(lastUserMsg),
+            reply: persona === "executive" ? buildExecutiveReadOnlyReply(lastUserMsg) : buildReadOnlyReply(lastUserMsg),
             provider: "ascentra_guard",
             model: "read_only_policy",
             liveStats: snapshot.stats,
@@ -666,7 +846,7 @@ ${workflowsDoc}`;
       `9. **Store Monitoring** (Restaurant chain consumption & orders)\n` +
       `10. **Executive & AI** (CEO KPIs, demand forecasts, Maker-Checker AI approvals)`;
   } else {
-    localReply = buildGeneralFallbackReply(lastUserMsg, snapshot);
+    localReply = buildGeneralFallbackReply(lastUserMsg, snapshot, persona);
   }
 
   return {
