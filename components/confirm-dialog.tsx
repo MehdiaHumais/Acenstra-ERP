@@ -60,7 +60,7 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
-        className="w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-xl"
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-2xl"
       >
         <div className="flex items-start gap-3">
           <span className="mt-0.5 rounded-full bg-red-500/10 p-2 text-red-600 dark:text-red-400">
