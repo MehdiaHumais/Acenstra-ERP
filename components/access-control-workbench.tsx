@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Badge, SectionHeader, StatRow, Surface } from "@/components/ui";
 import { Can, ViewOnlyBadge, invalidateAuthorizationCache } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccessCardModal } from "@/components/access-card-modal";
 import { cn } from "@/lib/format";
 
@@ -219,6 +220,12 @@ export function AccessControlWorkbench() {
   const [inviteSearch, setInviteSearch] = useState("");
   const [inviteStatus, setInviteStatus] = useState<"" | "pending" | "expired" | "revoked" | "accepted">("");
   const [copiedOnce, setCopiedOnce] = useState<"invite" | "manual" | null>(null);
+  const [pendingAccessAction, setPendingAccessAction] = useState<
+    | { kind: "delete_user"; user: AccessUser }
+    | { kind: "revoke_invite"; invitation: InvitationRow }
+    | { kind: "deactivate_role"; role: AccessRole }
+    | null
+  >(null);
 
   const [newRole, setNewRole] = useState({
     name: "",
@@ -756,14 +763,16 @@ export function AccessControlWorkbench() {
                       </td>
                       <td className="px-3 py-2">
                         <div className="flex justify-end gap-1">
-                          <button
-                            type="button"
-                            title="Edit access"
-                            onClick={() => setSelectedUser(user)}
-                            className="rounded-md border border-border p-1.5 text-muted-foreground hover:text-foreground"
-                          >
-                            <SlidersHorizontal className="h-3.5 w-3.5" />
-                          </button>
+                          <Can permission="users.manage" mode="hide">
+                            <button
+                              type="button"
+                              title="Edit access"
+                              onClick={() => setSelectedUser(user)}
+                              className="rounded-md border border-border p-1.5 text-muted-foreground hover:text-foreground"
+                            >
+                              <SlidersHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          </Can>
                           <Can permission="users.manage" mode="hide">
                             <button
                               type="button"
@@ -788,7 +797,7 @@ export function AccessControlWorkbench() {
                             <button
                               type="button"
                               title="Soft delete (retain audit history)"
-                              onClick={() => deleteUser(user)}
+                              onClick={() => setPendingAccessAction({ kind: "delete_user", user })}
                               className="rounded-md border border-border p-1.5 text-destructive hover:bg-destructive/10"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1026,7 +1035,7 @@ export function AccessControlWorkbench() {
                                 <button type="button" title="Resend (new link, 72h)" className="rounded-md border border-border p-1 text-muted-foreground hover:text-foreground" onClick={() => resendInvitation(inv.id)}>
                                   <RefreshCw className="h-3.5 w-3.5" />
                                 </button>
-                                <button type="button" title="Revoke invitation" className="rounded-md border border-border p-1 text-muted-foreground hover:text-destructive" onClick={() => revokeInvitation(inv.id)}>
+                                <button type="button" title="Revoke invitation" className="rounded-md border border-border p-1 text-muted-foreground hover:text-destructive" onClick={() => setPendingAccessAction({ kind: "revoke_invite", invitation: inv })}>
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
@@ -1218,7 +1227,7 @@ export function AccessControlWorkbench() {
                       <Can permission="roles.manage" mode="hide">
                         <button
                           type="button"
-                          onClick={() => deactivateRole(role)}
+                          onClick={() => setPendingAccessAction({ kind: "deactivate_role", role })}
                           className="btn btn-secondary btn-sm text-destructive"
                         >
                           <Trash2 className="h-3.5 w-3.5" /> Deactivate
@@ -1405,6 +1414,40 @@ export function AccessControlWorkbench() {
           </div>
         </Surface>
       )}
+
+      <ConfirmDialog
+        open={pendingAccessAction !== null}
+        title={
+          pendingAccessAction?.kind === "delete_user"
+            ? `Delete ${pendingAccessAction.user.email}?`
+            : pendingAccessAction?.kind === "revoke_invite"
+              ? "Revoke invitation?"
+              : "Deactivate role?"
+        }
+        description={
+          pendingAccessAction?.kind === "delete_user"
+            ? "The account is removed from active login but retained in audit history. Active sessions are revoked."
+            : pendingAccessAction?.kind === "revoke_invite"
+              ? `The invite link for ${pendingAccessAction.invitation.email} will stop working immediately.`
+              : `${pendingAccessAction?.role.name ?? "This role"} will no longer be assignable. Existing assignments are not changed.`
+        }
+        confirmLabel={
+          pendingAccessAction?.kind === "delete_user"
+            ? "Delete account"
+            : pendingAccessAction?.kind === "revoke_invite"
+              ? "Revoke invitation"
+              : "Deactivate role"
+        }
+        onCancel={() => setPendingAccessAction(null)}
+        onConfirm={async () => {
+          const pending = pendingAccessAction;
+          setPendingAccessAction(null);
+          if (!pending) return;
+          if (pending.kind === "delete_user") await deleteUser(pending.user);
+          else if (pending.kind === "revoke_invite") await revokeInvitation(pending.invitation.id);
+          else await deactivateRole(pending.role);
+        }}
+      />
     </div>
   );
 }

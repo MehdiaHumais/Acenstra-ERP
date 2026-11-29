@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Badge, statusTone } from "@/components/ui";
 import { Can } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cn, money, number, titleCase } from "@/lib/format";
 import { TablePagination, TableToolbar } from "@/components/data-table";
 import {
@@ -335,6 +336,12 @@ export function ProductsTable({
     effectiveFrom: today(),
     effectiveTo: "",
   });
+  const [pendingNestedDelete, setPendingNestedDelete] = useState<{
+    kind: "certificate" | "price";
+    item: ProductCertificate | ProductPrice;
+    label: string;
+  } | null>(null);
+  const [pendingProductDelete, setPendingProductDelete] = useState(false);
 
   // Barcode photo flow — deliberately scoped to the Add Product form. It uses
   // the same ZXing decoder, lookup endpoint and barcode registry as the
@@ -839,10 +846,6 @@ export function ProductsTable({
   // stock and audit history stays intact; it is hidden from new work.
   const deleteProduct = async () => {
     if (!detail || deleting) return;
-    const ok = window.confirm(
-      `Delete ${detail.name} (${detail.sku})?\n\nThis product is referenced by order, stock and audit history, so it will be marked "discontinued": hidden from new orders, picking and barcode assignment, but kept in history.`
-    );
-    if (!ok) return;
     setDeleting(true);
     try {
       const res = await fetch(`/api/v1/products/${encodeURIComponent(detail.sku)}`, {
@@ -2508,26 +2511,28 @@ export function ProductsTable({
                 />
               )}
               <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm gap-1.5"
-                  onClick={() => openEdit(detail)}
-                >
-                  <Pencil className="h-3.5 w-3.5" /> Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm gap-1.5"
-                  onClick={deleteProduct}
-                  disabled={deleting || detail.status === "discontinued"}
-                  title={
-                    detail.status === "discontinued"
-                      ? "Already discontinued"
-                      : "Discontinue product — history is preserved"
-                  }
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> {deleting ? "Deleting…" : "Delete"}
-                </button>
+                <Can permission="products:write" mode="hide">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm gap-1.5"
+                    onClick={() => openEdit(detail)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm gap-1.5"
+                    onClick={() => setPendingProductDelete(true)}
+                    disabled={deleting || detail.status === "discontinued"}
+                    title={
+                      detail.status === "discontinued"
+                        ? "Already discontinued"
+                        : "Discontinue product — history is preserved"
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> {deleting ? "Deleting…" : "Delete"}
+                  </button>
+                </Can>
                 <button
                   type="button"
                   aria-label="Close product details"
@@ -2789,7 +2794,13 @@ export function ProductsTable({
                             type="button"
                             aria-label={`Remove ${certificate.certificate_type} certificate`}
                             className="btn btn-ghost btn-sm"
-                            onClick={() => removeCertificate(certificate)}
+                            onClick={() =>
+                              setPendingNestedDelete({
+                                kind: "certificate",
+                                item: certificate,
+                                label: `${certificate.certificate_type} certificate`,
+                              })
+                            }
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -2974,7 +2985,13 @@ export function ProductsTable({
                             type="button"
                             aria-label={`Remove ${price.price_type} price`}
                             className="btn btn-ghost btn-sm"
-                            onClick={() => removePrice(price)}
+                            onClick={() =>
+                              setPendingNestedDelete({
+                                kind: "price",
+                                item: price,
+                                label: `${titleCase(price.price_type)} price`,
+                              })
+                            }
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -3061,6 +3078,37 @@ export function ProductsTable({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingProductDelete && detail !== null}
+        title={`Delete ${detail?.name ?? "product"}?`}
+        description="This product is referenced by order, stock and audit history, so it will be marked discontinued: hidden from new orders, picking and barcode assignment, but kept in history."
+        confirmLabel="Discontinue product"
+        busy={deleting}
+        onCancel={() => setPendingProductDelete(false)}
+        onConfirm={async () => {
+          setPendingProductDelete(false);
+          await deleteProduct();
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingNestedDelete !== null}
+        title={`Remove ${pendingNestedDelete?.label ?? "record"}?`}
+        description="This record is deleted from the product master immediately. Existing order and delivery history is not rewritten."
+        confirmLabel="Remove"
+        onCancel={() => setPendingNestedDelete(null)}
+        onConfirm={async () => {
+          const pending = pendingNestedDelete;
+          setPendingNestedDelete(null);
+          if (!pending) return;
+          if (pending.kind === "certificate") {
+            await removeCertificate(pending.item as ProductCertificate);
+          } else {
+            await removePrice(pending.item as ProductPrice);
+          }
+        }}
+      />
     </div>
   );
 }

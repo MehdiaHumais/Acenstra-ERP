@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Download, Loader2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { Can } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "";
 
@@ -16,6 +18,7 @@ export function SettingsTools() {
   const router = useRouter();
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<CheckResult | null>(null);
+  const [pendingDatasetAction, setPendingDatasetAction] = useState<"clear_all_data" | "restore_demo_data" | null>(null);
 
   const runChecks = async () => {
     setRunning(true);
@@ -96,24 +99,26 @@ export function SettingsTools() {
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => manageDataset("restore_demo_data")}
-          disabled={running}
-          title="Rebuild the seeded proposal demo dataset (products, orders, lots, invoices, tasks)"
-        >
-          <RotateCcw className="h-3.5 w-3.5" /> Restore demo data
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => manageDataset("clear_all_data")}
-          disabled={running}
-          title="Permanently remove all products, orders, lots and invoices so the ERP starts empty"
-        >
-          <Trash2 className="h-3.5 w-3.5" /> Clear all data
-        </button>
+        <Can permission="settings.manage" mode="hide">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setPendingDatasetAction("restore_demo_data")}
+            disabled={running}
+            title="Rebuild the seeded proposal demo dataset (products, orders, lots, invoices, tasks)"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Restore demo data
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setPendingDatasetAction("clear_all_data")}
+            disabled={running}
+            title="Permanently remove all products, orders, lots and invoices so the ERP starts empty"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Clear all data
+          </button>
+        </Can>
         <button type="button" className="btn btn-secondary" onClick={downloadConfig}>
           <Download className="h-3.5 w-3.5" /> Download config
         </button>
@@ -137,6 +142,25 @@ export function SettingsTools() {
           <p className="mt-1 opacity-70">Checked {new Date(result.checkedAt).toLocaleTimeString()}</p>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDatasetAction !== null}
+        title={pendingDatasetAction === "clear_all_data" ? "Clear all operational data?" : "Restore demo data?"}
+        description={
+          pendingDatasetAction === "clear_all_data"
+            ? "This removes all products, orders, lots, invoices and operational records. User accounts and permissions are preserved. This cannot be undone from the UI."
+            : "This rebuilds the seeded demonstration dataset and can overwrite current demo records. User accounts and permissions are preserved."
+        }
+        confirmLabel={pendingDatasetAction === "clear_all_data" ? "Clear all data" : "Restore demo data"}
+        requireText={pendingDatasetAction === "clear_all_data" ? "DELETE ALL DATA" : "RESTORE DEMO"}
+        busy={running}
+        onCancel={() => setPendingDatasetAction(null)}
+        onConfirm={async () => {
+          const action = pendingDatasetAction;
+          setPendingDatasetAction(null);
+          if (action) await manageDataset(action);
+        }}
+      />
     </div>
   );
 }

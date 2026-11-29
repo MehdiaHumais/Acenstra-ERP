@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { Badge, KpiCard, SectionHeader, Surface, statusTone } from "@/components/ui";
 import { Can, ViewOnlyBadge } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { money, number, titleCase, dateTime } from "@/lib/format";
 import type {
   CatalogProductItem,
@@ -166,6 +167,9 @@ export function B2bPortalWorkbench() {
   const [approvingOrderId, setApprovingOrderId] = useState<string | null>(null);
   const [approvalReason, setApprovalReason] = useState("");
   const [submittingApproval, setSubmittingApproval] = useState(false);
+
+  // Cancellation requires a recorded reason and explicit confirmation.
+  const [pendingCancelOrder, setPendingCancelOrder] = useState<CustomerOrderRecord | null>(null);
 
   // 1. Initial Load: Fetch Customers list and effective permissions
   useEffect(() => {
@@ -402,27 +406,32 @@ export function B2bPortalWorkbench() {
     }
   };
 
-  // Cancel Order
-  const handleCancelOrder = async (order: CustomerOrderRecord) => {
-    const reason = window.prompt("Please enter cancellation reason:", "Customer requested cancellation via portal");
-    if (!reason) return;
+  // Cancel Order — the reason is captured in the confirmation dialog and sent
+  // to the backend with the cancel request for the audit trail.
+  const handleCancelOrder = async (order: CustomerOrderRecord, reason?: string) => {
+    const trimmedReason = reason?.trim();
+    if (!trimmedReason) {
+      setError("A cancellation reason is required.");
+      return;
+    }
 
     try {
       const res = await fetch(`/api/v1/customer-portal/orders/${order.id}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason })
+        body: JSON.stringify({ reason: trimmedReason })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || "Failed to cancel order");
 
+      setError(null);
       notify(`Order ${order.order_number} cancelled. Reserved stock released.`);
       if (selectedCustomerId) {
         await loadCustomerData(selectedCustomerId);
       }
       await openOrderDetail(data);
     } catch (err: any) {
-      alert(err.message || "Cancellation error");
+      setError(err.message || "Cancellation error");
     }
   };
 
@@ -1471,7 +1480,7 @@ export function B2bPortalWorkbench() {
                           {ord.status !== "cancelled" && (ord.status as string) !== "delivered" && ord.status !== "completed" && (
                             <Can permission="orders.manage" mode="hide">
                               <button
-                                onClick={() => handleCancelOrder(ord)}
+                                onClick={() => setPendingCancelOrder(ord)}
                                 className="rounded bg-red-50 text-red-700 px-2.5 py-1 text-xs font-semibold hover:bg-red-100"
                               >
                                 Cancel
@@ -1538,7 +1547,7 @@ export function B2bPortalWorkbench() {
                   <div className="flex items-center gap-2">
                     <Can permission="orders.manage" mode="hide">
                       <button
-                        onClick={() => handleCancelOrder(ord)}
+                        onClick={() => setPendingCancelOrder(ord)}
                         className="rounded bg-white px-3 py-1.5 text-xs font-semibold text-red-600 border border-red-200 hover:bg-red-50"
                       >
                         Reject Order
@@ -2130,6 +2139,25 @@ export function B2bPortalWorkbench() {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingCancelOrder !== null}
+        title={`Cancel ${pendingCancelOrder?.order_number ?? "order"}?`}
+        description="Cancelling releases reserved FEFO stock and permanently changes the order status. This action is recorded in the order history."
+        confirmLabel="Cancel order"
+        reason={{
+          label: "Cancellation reason & audit note",
+          placeholder: "e.g. Customer requested delivery date change",
+          defaultValue: "Customer requested cancellation via portal",
+          minLength: 5,
+        }}
+        onCancel={() => setPendingCancelOrder(null)}
+        onConfirm={async (reason) => {
+          const order = pendingCancelOrder;
+          setPendingCancelOrder(null);
+          if (order) await handleCancelOrder(order, reason);
+        }}
+      />
     </div>
   );
 }

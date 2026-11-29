@@ -85,11 +85,11 @@ export function FinanceWorkbench() {
   const [lcHandling, setLcHandling] = useState("125.00");
   const [lcMethod, setLcMethod] = useState<"weight" | "value" | "quantity">("weight");
 
-  const [feedback, setFeedback] = useState<{ message: string; isError?: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<{ message: string; isError?: boolean; details?: string[] } | null>(null);
 
-  const notify = (message: string, isError = false) => {
-    setFeedback({ message, isError });
-    window.setTimeout(() => setFeedback(null), 4500);
+  const notify = (message: string, isError = false, details?: string[]) => {
+    setFeedback({ message, isError, details });
+    window.setTimeout(() => setFeedback(null), details?.length ? 9000 : 4500);
   };
 
   const loadData = async () => {
@@ -203,7 +203,10 @@ export function FinanceWorkbench() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || "XML generation failed");
-      notify(data.message);
+      const errors: string[] = (data.validation?.errors || []).map(
+        (e: { code?: string; message?: string }) => `${e.code || "ERROR"}: ${e.message || "Validation failed"}`
+      );
+      notify(data.message, errors.length > 0, errors);
       loadData();
     } catch (err: any) {
       notify(err.message, true);
@@ -339,14 +342,23 @@ export function FinanceWorkbench() {
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`flex items-center gap-2 rounded-xl p-3.5 text-xs font-semibold ${
+          className={`rounded-xl p-3.5 text-xs font-semibold ${
             feedback.isError
               ? "border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
               : "border border-marine-ocean/60 bg-marine-steel/10 text-marine-mid dark:text-marine-mid"
           }`}
         >
-          {feedback.isError ? <AlertTriangle className="h-4 w-4 shrink-0" /> : <CheckCircle2 className="h-4 w-4 shrink-0" />}
-          {feedback.message}
+          <div className="flex items-center gap-2">
+            {feedback.isError ? <AlertTriangle className="h-4 w-4 shrink-0" /> : <CheckCircle2 className="h-4 w-4 shrink-0" />}
+            {feedback.message}
+          </div>
+          {feedback.details && feedback.details.length > 0 && (
+            <ul className="mt-2 ml-6 list-disc space-y-1 font-normal">
+              {feedback.details.map((detail, idx) => (
+                <li key={idx}>{detail}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -662,7 +674,7 @@ export function FinanceWorkbench() {
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Customer: {selectedInvoice.customer} • P.IVA: {selectedInvoice.customer_piva || "08923410961"}
+                      Customer: {selectedInvoice.customer} • P.IVA: {selectedInvoice.customer_piva || "Not on file"}
                     </p>
                   </div>
 
@@ -699,7 +711,7 @@ export function FinanceWorkbench() {
                     <p className="font-bold text-foreground">€{(selectedInvoice.subtotal_cents / 100).toFixed(2)}</p>
                   </div>
                   <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5">
-                    <span className="text-[10px] text-muted-foreground uppercase font-semibold">VAT (IVA 10%)</span>
+                    <span className="text-[10px] text-muted-foreground uppercase font-semibold">VAT (IVA)</span>
                     <p className="font-bold text-foreground">€{(selectedInvoice.tax_cents / 100).toFixed(2)}</p>
                   </div>
                   <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5">
@@ -763,7 +775,7 @@ export function FinanceWorkbench() {
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-muted-foreground">
                     <div>SDI Identifier: <span className="font-mono font-semibold text-foreground">{selectedInvoice.sdi_reference || "Pending"}</span></div>
-                    <div>Recipient Code: <span className="font-mono font-semibold text-foreground">{selectedInvoice.customer_sdi_code || "SUBM70N"}</span></div>
+                    <div>Recipient Code: <span className="font-mono font-semibold text-foreground">{selectedInvoice.customer_sdi_code || "Not on file"}</span></div>
                     <div>Version: <span className="font-semibold text-foreground">v{selectedInvoice.sdi_version}</span></div>
                     <div>Format: <span className="font-semibold text-foreground">FatturaPA v1.2.2 (FPR12)</span></div>
                   </div>
@@ -809,9 +821,9 @@ export function FinanceWorkbench() {
                       <td className="px-3 py-2 font-mono font-bold text-primary">{inv.invoice_number}</td>
                       <td className="px-3 py-2">
                         <div className="font-semibold">{inv.customer}</div>
-                        <div className="text-[10px] text-muted-foreground font-mono">P.IVA: {inv.customer_piva || "08923410961"}</div>
+                        <div className="text-[10px] text-muted-foreground font-mono">P.IVA: {inv.customer_piva || "Not on file"}</div>
                       </td>
-                      <td className="px-3 py-2 font-mono">{inv.customer_sdi_code || "SUBM70N"}</td>
+                      <td className="px-3 py-2 font-mono">{inv.customer_sdi_code || "Not on file"}</td>
                       <td className="px-3 py-2 font-mono font-semibold">€{(inv.amount_cents / 100).toFixed(2)}</td>
                       <td className="px-3 py-2">
                         <Badge tone={statusTone(inv.sdi_status)} dot>

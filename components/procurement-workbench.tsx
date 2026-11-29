@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Badge, ProgressBar, SectionHeader, Surface, statusTone } from "@/components/ui";
 import { Can, ViewOnlyBadge } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { dateTime, money, percent, shortDate, titleCase } from "@/lib/format";
 import {
   computeLandedCost,
@@ -151,6 +152,7 @@ export function ProcurementWorkbench({
   const [showQuoteForm, setShowQuoteForm] = useState(false);
   const [selectedQuoteId, setSelectedQuoteId] = useState("");
   const [showAsnForm, setShowAsnForm] = useState(false);
+  const [pendingQuoteDelete, setPendingQuoteDelete] = useState<ProcurementQuotation | null>(null);
 
   const activeRfq = rfqs.find((rfq) => rfq.id === activeRfqId) ?? null;
   const activePo = purchaseOrders.find((po) => po.po_number === activePoNumber) ?? null;
@@ -482,7 +484,6 @@ export function ProcurementWorkbench({
 
   const removeQuotation = async (quotation: ProcurementQuotation) => {
     if (!activeRfq) return;
-    if (!window.confirm(`Remove the quotation from ${quotation.supplier_name}?`)) return;
     setBusy(true);
     try {
       await requestJson(
@@ -1431,7 +1432,7 @@ export function ProcurementWorkbench({
                                   type="button"
                                   className="btn btn-ghost btn-sm text-red-600"
                                   title="Remove quotation"
-                                  onClick={() => removeQuotation(quotation)}
+                                  onClick={() => setPendingQuoteDelete(quotation)}
                                   disabled={busy}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -1754,6 +1755,20 @@ export function ProcurementWorkbench({
           </div>
         </Modal>
       )}
+
+      <ConfirmDialog
+        open={pendingQuoteDelete !== null}
+        title={`Remove quotation from ${pendingQuoteDelete?.supplier_name ?? "supplier"}?`}
+        description="The quotation is removed from this RFQ. No purchase order is changed or cancelled."
+        confirmLabel="Remove quotation"
+        busy={busy}
+        onCancel={() => setPendingQuoteDelete(null)}
+        onConfirm={async () => {
+          const quotation = pendingQuoteDelete;
+          setPendingQuoteDelete(null);
+          if (quotation) await removeQuotation(quotation);
+        }}
+      />
     </>
   );
 }

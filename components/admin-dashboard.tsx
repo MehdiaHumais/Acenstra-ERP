@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { SectionHeader, Surface } from "@/components/ui";
 import { Can } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cn } from "@/lib/format";
 
 // ---------------------------------------------------------------------------
@@ -420,6 +421,14 @@ export function AdminDashboard() {
   // Modals
   const [inviteOpen, setInviteOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [pendingInviteRevoke, setPendingInviteRevoke] = useState<{ id: string; email: string } | null>(null);
+  const [pendingInviteDelete, setPendingInviteDelete] = useState<{
+    id: string;
+    email: string;
+    status?: InvitationStatus;
+  } | null>(null);
+  const [pendingMessageDelete, setPendingMessageDelete] = useState<ContactMessageRow | null>(null);
+  const [pendingRequestDelete, setPendingRequestDelete] = useState<AccessRequestRow | null>(null);
 
   // Create forms (shared)
   const [form, setForm] = useState({
@@ -682,12 +691,6 @@ export function AdminDashboard() {
   }, [assignableRoles]);
 
   const deleteRequest = useCallback(async (req: AccessRequestRow) => {
-    const okConfirm = window.confirm(
-      req.status === "approved"
-        ? `Delete the access request for ${req.email}? The created account is NOT deleted — only the request record is removed.`
-        : `Delete this access request for ${req.email}?`
-    );
-    if (!okConfirm) return;
     try {
       await api(`/api/v1/admin/access-requests/${req.id}`, { method: "DELETE" });
       showNotice(`Request deleted: ${req.email}`);
@@ -1074,12 +1077,7 @@ export function AdminDashboard() {
     }
   };
 
-  const deleteInvite = async (id: string, email: string, status?: InvitationStatus) => {
-    const acceptedNote =
-      status === "accepted"
-        ? " This is an accepted invitation — the account created from it will NOT be deleted."
-        : "";
-    if (!window.confirm(`Delete invitation for ${email}? This cannot be undone.${acceptedNote}`)) return;
+  const deleteInvite = async (id: string, email: string, _status?: InvitationStatus) => {
     try {
       await api(`/api/v1/admin/invitations/${id}`, {
         method: "POST",
@@ -1632,12 +1630,12 @@ export function AdminDashboard() {
                                 <button type="button" onClick={() => resendInvitation(inv.id)} title="Resend link" className="rounded-md p-1.5 text-muted-foreground hover:bg-amber-50 hover:text-amber-700">
                                   <Mail className="h-3.5 w-3.5" />
                                 </button>
-                                <button type="button" onClick={() => revokeInvitation(inv.id)} title="Revoke" className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-600">
+                                <button type="button" onClick={() => setPendingInviteRevoke({ id: inv.id, email: inv.email })} title="Revoke" className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-600">
                                   <X className="h-3.5 w-3.5" />
                                 </button>
                               </>
                             )}
-                            <button type="button" onClick={() => deleteInvite(inv.id, inv.email, inv.status)} title={inv.status === "accepted" ? "Delete invitation (keeps the account)" : "Delete invitation"} className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-600">
+                            <button type="button" onClick={() => setPendingInviteDelete({ id: inv.id, email: inv.email, status: inv.status })} title={inv.status === "accepted" ? "Delete invitation (keeps the account)" : "Delete invitation"} className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-600">
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
@@ -1960,7 +1958,7 @@ export function AdminDashboard() {
                         </span>
                       </td>
                       <td className="text-right">
-                        <button type="button" onClick={(e) => { e.stopPropagation(); deleteMessage(msg); }} disabled={deletingMessageId === msg.id} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-40" title="Delete message" aria-label="Delete message">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setPendingMessageDelete(msg); }} disabled={deletingMessageId === msg.id} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-40" title="Delete message" aria-label="Delete message">
                           {deletingMessageId === msg.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
                         </button>
                       </td>
@@ -2060,7 +2058,7 @@ export function AdminDashboard() {
                         {(req.status === "pending" || req.status === "additional_info" || req.status === "approved") && (
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); void deleteRequest(req); }}
+                            onClick={(e) => { e.stopPropagation(); setPendingRequestDelete(req); }}
                             className="mr-0.5 rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-600"
                             title="Delete request"
                             aria-label="Delete request"
@@ -2554,7 +2552,7 @@ export function AdminDashboard() {
                 <p className="text-[10px] text-muted-foreground">Reference <span className="font-mono">{replyTarget.id}</span></p>
                 <button
                   type="button"
-                  onClick={() => { deleteMessage(replyTarget); setReplyTarget(null); }}
+                  onClick={() => { setPendingMessageDelete(replyTarget); setReplyTarget(null); }}
                   className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700 hover:bg-red-100"
                 >
                   <Trash2 className="h-3 w-3" /> Delete
@@ -2603,6 +2601,66 @@ export function AdminDashboard() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingInviteRevoke !== null}
+        title="Revoke invitation?"
+        description={`The invite link for ${pendingInviteRevoke?.email ?? "this recipient"} will stop working immediately. A new invitation must be sent to restore access.`}
+        confirmLabel="Revoke invitation"
+        onCancel={() => setPendingInviteRevoke(null)}
+        onConfirm={async () => {
+          const pending = pendingInviteRevoke;
+          setPendingInviteRevoke(null);
+          if (pending) await revokeInvitation(pending.id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingMessageDelete !== null}
+        title="Delete contact message?"
+        description={`${pendingMessageDelete?.subject || "This message"} will be removed from the admin inbox. This cannot be undone.`}
+        confirmLabel="Delete message"
+        onCancel={() => setPendingMessageDelete(null)}
+        onConfirm={async () => {
+          const pending = pendingMessageDelete;
+          setPendingMessageDelete(null);
+          if (pending) await deleteMessage(pending);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingInviteDelete !== null}
+        title="Delete invitation?"
+        description={`The invitation for ${pendingInviteDelete?.email ?? "this recipient"} will be removed. ${
+          pendingInviteDelete?.status === "accepted"
+            ? "The account created from it will NOT be deleted."
+            : "The invite link will stop working immediately."
+        }`}
+        confirmLabel="Delete invitation"
+        onCancel={() => setPendingInviteDelete(null)}
+        onConfirm={async () => {
+          const pending = pendingInviteDelete;
+          setPendingInviteDelete(null);
+          if (pending) await deleteInvite(pending.id, pending.email);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingRequestDelete !== null}
+        title="Delete access request?"
+        description={`The request from ${pendingRequestDelete?.email ?? "this applicant"} is removed from the review queue. ${
+          pendingRequestDelete?.status === "approved"
+            ? "The created account is NOT deleted."
+            : "The applicant must submit a new request to be reviewed again."
+        }`}
+        confirmLabel="Delete request"
+        onCancel={() => setPendingRequestDelete(null)}
+        onConfirm={async () => {
+          const pending = pendingRequestDelete;
+          setPendingRequestDelete(null);
+          if (pending) await deleteRequest(pending);
+        }}
+      />
     </div>
   );
 }

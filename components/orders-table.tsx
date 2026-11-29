@@ -6,6 +6,7 @@ import { CheckCircle2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { Badge, statusTone } from "@/components/ui";
 import { TablePagination, TableToolbar } from "@/components/data-table";
 import { Can } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { dateTime, money, number, titleCase } from "@/lib/format";
 import type { Product, SalesOrder } from "@/lib/types";
 
@@ -58,6 +59,7 @@ export function OrdersTable({ orders, products }: { orders: SalesOrder[]; produc
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState(() => blankForm(products));
   const [editingOrder, setEditingOrder] = useState<EditOrderForm | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<SalesOrder | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -395,19 +397,21 @@ export function OrdersTable({ orders, products }: { orders: SalesOrder[]; produc
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="inline-flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => openEditModal(order)}
-                      title={`Edit ${order.number}`}
-                    >
-                      <Pencil className="h-3.5 w-3.5" /> Edit
-                    </button>
+                    <Can permission="orders:write" mode="hide">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => openEditModal(order)}
+                        title={`Edit ${order.number}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </button>
+                    </Can>
                     <Can permission="orders:write" mode="hide">
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
-                        onClick={() => removeOrder(order)}
+                        onClick={() => setPendingDelete(order)}
                         title={`Delete ${order.number}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" /> Delete
@@ -573,9 +577,11 @@ export function OrdersTable({ orders, products }: { orders: SalesOrder[]; produc
                   </button>
                 </Can>
               )}
-              <button type="button" className="btn btn-secondary" onClick={() => openEditModal(selectedOrder)}>
-                <Pencil className="h-3.5 w-3.5" /> Edit order
-              </button>
+              <Can permission="orders:write" mode="hide">
+                <button type="button" className="btn btn-secondary" onClick={() => openEditModal(selectedOrder)}>
+                  <Pencil className="h-3.5 w-3.5" /> Edit order
+                </button>
+              </Can>
               {selectedOrder.status !== "cancelled" && selectedOrder.status !== "delivered" && (
                 <Can permission="orders:write" mode="disable">
                   <button type="button" className="btn btn-secondary" onClick={() => cancelOrder(selectedOrder)}>
@@ -584,7 +590,7 @@ export function OrdersTable({ orders, products }: { orders: SalesOrder[]; produc
                 </Can>
               )}
               <Can permission="orders:write" mode="hide">
-                <button type="button" className="btn btn-danger" onClick={() => removeOrder(selectedOrder)}>
+                <button type="button" className="btn btn-danger" onClick={() => setPendingDelete(selectedOrder)}>
                   <Trash2 className="h-3.5 w-3.5" /> Delete order
                 </button>
               </Can>
@@ -821,6 +827,19 @@ export function OrdersTable({ orders, products }: { orders: SalesOrder[]; produc
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={`Delete ${pendingDelete?.number ?? "order"}?`}
+        description="This permanently removes the order and releases any reserved FEFO stock. Dependent pick, pack and wave records are removed with it."
+        confirmLabel="Delete order"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={async () => {
+          const order = pendingDelete;
+          setPendingDelete(null);
+          if (order) await removeOrder(order);
+        }}
+      />
     </div>
   );
 }

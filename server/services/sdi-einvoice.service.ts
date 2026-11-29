@@ -3,6 +3,10 @@ import { getDb, withTransaction } from "@/server/db/connection";
 import { ApiError } from "@/server/core/http";
 import { AuthenticatedUser, recordAuditEvent } from "@/server/security/auth";
 import type { DetailedInvoice, InvoiceLine, SdiTransmissionRecord } from "@/lib/types";
+import {
+  deriveInvoiceHeaderLine,
+  hydrateInvoiceFiscalFields,
+} from "@/server/db/invoice-sdi-backfill";
 
 // Ascentra Food Distribution S.r.l. Official Company Profile (Cedente / Prestatore)
 export const ASCENTRA_FISCAL_PROFILE = {
@@ -36,6 +40,134 @@ export interface SdiTransmissionResult {
   errorCode?: string;
   errorMessage?: string;
   rawResponse: string;
+}
+
+interface SdiInvoiceContext {
+  row: any;
+  invoice: DetailedInvoice;
+  lines: InvoiceLine[];
+  derivedLine: boolean;
+}
+
+function toFiniteNumber(value: unknown): number {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normalizeSdiLine(line: any): InvoiceLine {
+  return {
+    ...line,
+    quantity: toFiniteNumber(line.quantity ?? line.cases_delivered),
+    vat_rate_pct: toFiniteNumber(line.vat_rate_pct ?? line.tax_rate_pct),
+    subtotal_cents: toFiniteNumber(line.subtotal_cents),
+    tax_cents: toFiniteNumber(line.tax_cents),
+    total_cents: toFiniteNumber(line.total_cents),
+    line_total_cents: toFiniteNumber(line.line_total_cents ?? line.total_cents),
+    cases_delivered: toFiniteNumber(line.cases_delivered),
+    catch_weight_kg: toFiniteNumber(line.catch_weight_kg),
+    unit_price_cents: toFiniteNumber(line.unit_price_cents),
+    discount_pct: toFiniteNumber(line.discount_pct),
+    tax_rate_pct: toFiniteNumber(line.tax_rate_pct),
+  } as InvoiceLine;
+}
+
+/**
+ * One loader for every SDI flow. Fiscal fields fall back to the customer master
+ * and a header-only invoice gets one line derived from its existing amounts.
+ */
+function loadInvoiceForSdi(db: ReturnType<typeof getDb>, invoiceId: string): SdiInvoiceContext {
+  const row = db.prepare(`
+    SELECT i.*,
+           COALESCE(NULLIF(TRIM(i.customer_piva), ''), NULLIF(TRIM(c.piva), '')) AS customer_piva,
+           COALESCE(NULLIF(TRIM(i.customer_fiscal_code), ''), NULLIF(TRIM(c.fiscal_code), '')) AS customer_fiscal_code,
+           CASE
+             WHEN NULLIF(TRIM(i.customer_sdi_code), '') IS NULL THEN NULLIF(TRIM(c.sdi_recipient_code), '')
+             WHEN TRIM(i.customer_sdi_code) = 'SUBM70N'
+                  AND NULLIF(TRIM(c.sdi_recipient_code), '') IS NOT NULL
+                  AND TRIM(c.sdi_recipient_code) <> 'SUBM70N' THEN TRIM(c.sdi_recipient_code)
+             ELSE TRIM(i.customer_sdi_code)
+           END AS customer_sdi_code,
+           COALESCE(NULLIF(TRIM(i.customer_pec), ''), NULLIF(TRIM(c.pec_email), '')) AS customer_pec,
+           COALESCE(NULLIF(TRIM(i.customer_address), ''), NULLIF(TRIM(c.delivery_address), '')) AS customer_address,
+           NULLIF(TRIM(c.postal_code), '') AS customer_postal_code,
+           NULLIF(TRIM(c.country), '') AS customer_country
+    FROM invoices i
+    LEFT JOIN customers c ON c.id = i.customer_id
+    WHERE i.id = ? OR i.invoice_number = ?
+  `).get(invoiceId, invoiceId) as any;
+
+  if (!row) {
+    throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceId}' not found.`);
+  }
+
+  const storedLines = db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ?").all(row.id) as any[];
+  const derivedLine = storedLines.length === 0;
+  const lines = derivedLine
+    ? [normalizeSdiLine(deriveInvoiceHeaderLine(row))]
+    : storedLines.map(normalizeSdiLine);
+
+  return {
+    row,
+    lines,
+    derivedLine,
+    invoice: {
+      ...row,
+      is_credit_note: Boolean(row.is_credit_note),
+      lines,
+    } as DetailedInvoice,
+  };
+}
+
+function persistHydratedInvoiceData(
+  db: ReturnType<typeof getDb>,
+  context: SdiInvoiceContext
+): void {
+  const fiscal = hydrateInvoiceFiscalFields({
+    inv_customer_piva: context.invoice.customer_piva,
+    inv_customer_fiscal_code: context.invoice.customer_fiscal_code,
+    inv_customer_sdi_code: context.invoice.customer_sdi_code,
+    inv_customer_pec: context.invoice.customer_pec,
+    inv_customer_address: context.invoice.customer_address,
+  });
+
+  if (context.derivedLine) {
+    const line = context.invoice.lines[0];
+    db.prepare(`
+      INSERT OR IGNORE INTO invoice_lines (
+        id, invoice_id, sku, product_name, cases_delivered, catch_weight_kg,
+        unit_price_cents, discount_pct, tax_rate_pct, subtotal_cents, tax_cents,
+        total_cents, lot_batch
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      line.id,
+      context.row.id,
+      line.sku,
+      line.product_name,
+      line.cases_delivered,
+      line.catch_weight_kg,
+      line.unit_price_cents,
+      line.discount_pct,
+      line.tax_rate_pct,
+      line.subtotal_cents,
+      line.tax_cents,
+      line.total_cents,
+      line.lot_batch ?? null
+    );
+  }
+
+  db.prepare(`
+    UPDATE invoices
+    SET customer_piva = ?, customer_fiscal_code = ?, customer_sdi_code = ?,
+        customer_pec = ?, customer_address = ?
+    WHERE id = ?
+  `).run(
+    fiscal.customer_piva,
+    fiscal.customer_fiscal_code,
+    fiscal.customer_sdi_code,
+    fiscal.customer_pec,
+    fiscal.customer_address,
+    context.row.id
+  );
 }
 
 /**
@@ -84,13 +216,12 @@ export function validateSdiRecipientCode(code: string): boolean {
 export function validateInvoiceForSdi(invoiceOrId: DetailedInvoice | string): SdiValidationResult & { valid: boolean } {
   let invoice: DetailedInvoice;
   if (typeof invoiceOrId === "string") {
-    const db = getDb();
-    const inv = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(invoiceOrId, invoiceOrId) as any;
-    if (!inv) throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceOrId}' not found.`);
-    const lines = db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ?").all(inv.id) as InvoiceLine[];
-    invoice = { ...inv, is_credit_note: Boolean(inv.is_credit_note), lines };
+    invoice = loadInvoiceForSdi(getDb(), invoiceOrId).invoice;
   } else {
-    invoice = invoiceOrId;
+    invoice = {
+      ...invoiceOrId,
+      lines: (invoiceOrId.lines || []).map(normalizeSdiLine),
+    };
   }
 
   const errors: Array<{ code: string; field: string; message: string }> = [];
@@ -194,19 +325,47 @@ export function validateInvoiceForSdi(invoiceOrId: DetailedInvoice | string): Sd
   };
 }
 
+interface CustomerAddressParts {
+  indirizzo: string;
+  cap: string;
+  comune: string;
+  provincia: string;
+  nazione: string;
+}
+
+/**
+ * Extracts customer address components from the stored address text and the
+ * customer master. Missing components are omitted rather than replaced with a
+ * made-up street or city.
+ */
+function customerAddressParts(invoice: DetailedInvoice): CustomerAddressParts | null {
+  const address = invoice.customer_address?.trim();
+  if (!address) return null;
+
+  const capMatch = address.match(/\b(\d{5})\b/);
+  const placeMatch = address.match(/,\s*\d{5}\s+(.+?)\s+([A-Za-z]{2})\s*$/);
+
+  return {
+    indirizzo: address,
+    cap: capMatch?.[1] || invoice.customer_postal_code?.trim() || "",
+    comune: placeMatch?.[1]?.trim() || "",
+    provincia: placeMatch?.[2]?.toUpperCase() || "",
+    nazione: invoice.customer_country?.trim() || "IT",
+  };
+}
+
 /**
  * Builds official FatturaPA v1.2.2 XML string conforming to Agenzia delle Entrate technical specs
  */
 export function generateFatturaPaXml(invoiceOrId: DetailedInvoice | string): string {
   let invoice: DetailedInvoice;
   if (typeof invoiceOrId === "string") {
-    const db = getDb();
-    const inv = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(invoiceOrId, invoiceOrId) as any;
-    if (!inv) throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceOrId}' not found.`);
-    const lines = db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ?").all(inv.id) as InvoiceLine[];
-    invoice = { ...inv, is_credit_note: Boolean(inv.is_credit_note), lines };
+    invoice = loadInvoiceForSdi(getDb(), invoiceOrId).invoice;
   } else {
-    invoice = invoiceOrId;
+    invoice = {
+      ...invoiceOrId,
+      lines: (invoiceOrId.lines || []).map(normalizeSdiLine),
+    };
   }
 
   const isCreditNote = invoice.is_credit_note || invoice.status === "credited";
@@ -215,32 +374,14 @@ export function generateFatturaPaXml(invoiceOrId: DetailedInvoice | string): str
   const totalAmount = (invoice.amount_cents / 100).toFixed(2);
   const sdiCode = invoice.customer_sdi_code?.trim() || "0000000";
 
-  // Lines
-  const lines = invoice.lines && invoice.lines.length > 0 ? invoice.lines : [
-    {
-      id: "LINE-FALLBACK",
-      invoice_id: invoice.id,
-      sku: "PROD-GENERIC",
-      product_name: "Fornitura Prodotti Alimentari",
-      cases_delivered: 1,
-      quantity: 1,
-      catch_weight_kg: 0,
-      unit_price_cents: invoice.subtotal_cents || Math.round(invoice.amount_cents / 1.1),
-      discount_pct: 0,
-      tax_rate_pct: 10.0,
-      vat_rate_pct: 10.0,
-      subtotal_cents: invoice.subtotal_cents || Math.round(invoice.amount_cents / 1.1),
-      tax_cents: invoice.tax_cents || (invoice.amount_cents - (invoice.subtotal_cents || Math.round(invoice.amount_cents / 1.1))),
-      total_cents: invoice.amount_cents,
-      line_total_cents: invoice.amount_cents,
-      lot_batch: null,
-    }
-  ];
+  // Lines are supplied by the shared loader; header-only invoices get exactly
+  // one line derived from their existing amounts, never an invented VAT rate.
+  const lines = invoice.lines || [];
 
   // Group tax summary (DatiRiepilogo) by VAT rate
   const vatSummaryMap = new Map<number, { taxable: number; tax: number }>();
   for (const line of lines) {
-    const rate = line.tax_rate_pct || 10.0;
+    const rate = toFiniteNumber(line.tax_rate_pct);
     const existing = vatSummaryMap.get(rate) || { taxable: 0, tax: 0 };
     existing.taxable += line.subtotal_cents;
     existing.tax += line.tax_cents;
@@ -264,23 +405,25 @@ export function generateFatturaPaXml(invoiceOrId: DetailedInvoice | string): str
     return `
       <DettaglioLinee>
         <NumeroLinea>${idx + 1}</NumeroLinea>
+        ${line.sku?.trim() ? `
         <CodiceArticolo>
           <CodiceTipo>SKU</CodiceTipo>
-          <CodiceValore>${line.sku}</CodiceValore>
-        </CodiceArticolo>
-        <Descrizione>${escapeXml(line.product_name)}${line.lot_batch ? ` (Lotto: ${line.lot_batch})` : ""}</Descrizione>
+          <CodiceValore>${escapeXml(String(line.sku))}</CodiceValore>
+        </CodiceArticolo>` : ""}
+        <Descrizione>${escapeXml(line.product_name)}${line.lot_batch ? ` (Lotto: ${escapeXml(line.lot_batch)})` : ""}</Descrizione>
         <Quantita>${qty}</Quantita>
         <UnitaMisura>${uom}</UnitaMisura>
         <PrezzoUnitario>${unitPrice}</PrezzoUnitario>
         ${line.discount_pct > 0 ? `<ScontoMaggiorazione><Tipo>SC</Tipo><Percentuale>${line.discount_pct.toFixed(2)}</Percentuale></ScontoMaggiorazione>` : ""}
         <PrezzoTotale>${lineTotal}</PrezzoTotale>
-        <AliquotaIVA>${(line.tax_rate_pct || 10.0).toFixed(2)}</AliquotaIVA>
+        <AliquotaIVA>${toFiniteNumber(line.tax_rate_pct).toFixed(2)}</AliquotaIVA>
       </DettaglioLinee>`;
   }).join("");
 
   // Customer fiscal codes
   const customerPiva = invoice.customer_piva?.replace(/^IT/i, "").trim() || "";
-  const customerCf = invoice.customer_fiscal_code?.trim() || customerPiva || "00000000000";
+  const customerCf = invoice.customer_fiscal_code?.trim() || customerPiva;
+  const customerAddress = customerAddressParts(invoice);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <p:FatturaElettronica versione="${ASCENTRA_FISCAL_PROFILE.formatoTrasmissione}" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:p="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 http://www.fatturapa.gov.it/export/fatturapa/sdi/fatturapa/v1.2/Schema_del_file_xml_v1.2.xsd">
@@ -327,13 +470,14 @@ export function generateFatturaPaXml(invoiceOrId: DetailedInvoice | string): str
           <Denominazione>${escapeXml(invoice.customer)}</Denominazione>
         </Anagrafica>
       </DatiAnagrafici>
+      ${customerAddress ? `
       <Sede>
-        <Indirizzo>${escapeXml(invoice.customer_address || "Via Roma 1")}</Indirizzo>
-        <CAP>20121</CAP>
-        <Comune>Milano</Comune>
-        <Provincia>MI</Provincia>
-        <Nazione>IT</Nazione>
-      </Sede>
+        <Indirizzo>${escapeXml(customerAddress.indirizzo)}</Indirizzo>
+        ${customerAddress.cap ? `<CAP>${escapeXml(customerAddress.cap)}</CAP>` : ""}
+        ${customerAddress.comune ? `<Comune>${escapeXml(customerAddress.comune)}</Comune>` : ""}
+        ${customerAddress.provincia ? `<Provincia>${escapeXml(customerAddress.provincia)}</Provincia>` : ""}
+        <Nazione>${escapeXml(customerAddress.nazione)}</Nazione>
+      </Sede>` : ""}
     </CessionarioCommittente>
   </FatturaElettronicaHeader>
   <FatturaElettronicaBody>
@@ -487,7 +631,7 @@ export class ConfigurableSdiAdapter implements SdiProviderAdapter {
       rawResponse: JSON.stringify({
         status: "DELIVERED_TO_SDI",
         sdi_identifier: sdiIdent,
-        recipient_code: invoice.customer_sdi_code || "SUBM70N",
+        recipient_code: invoice.customer_sdi_code || "0000000",
         delivery_timestamp: new Date().toISOString(),
         protocollo_sdi: `PROT-${Date.now().toString().slice(-6)}`,
         hash: crypto.createHash("sha256").update(xmlContent).digest("hex"),
@@ -506,29 +650,22 @@ export function generateInvoiceXml(
   invoiceId: string
 ): { xml: string; validation: SdiValidationResult; fileName: string } {
   const db = getDb();
-  const invoiceRow = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(invoiceId, invoiceId) as any;
-  if (!invoiceRow) {
-    throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceId}' not found.`);
-  }
-
-  const lines = db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ?").all(invoiceRow.id) as InvoiceLine[];
-  const detailed: DetailedInvoice = {
-    ...invoiceRow,
-    is_credit_note: Boolean(invoiceRow.is_credit_note),
-    lines,
-  };
+  const context = loadInvoiceForSdi(db, invoiceId);
+  const { row: invoiceRow, invoice: detailed } = context;
 
   const validation = validateInvoiceForSdi(detailed);
   const xml = generateFatturaPaXml(detailed);
   const fileName = `IT${ASCENTRA_FISCAL_PROFILE.piva}_${invoiceRow.invoice_number.replace(/\D/g, "").slice(-5) || "00001"}.xml`;
 
-  // Update invoice with XML content
-  db.prepare(`
-    UPDATE invoices
-    SET xml_content = ?,
-        sdi_status = ?
-    WHERE id = ?
-  `).run(xml, validation.isValid ? "validated" : "validation_failed", invoiceRow.id);
+  withTransaction(() => {
+    persistHydratedInvoiceData(db, context);
+    db.prepare(`
+      UPDATE invoices
+      SET xml_content = ?,
+          sdi_status = ?
+      WHERE id = ?
+    `).run(xml, validation.isValid ? "validated" : "validation_failed", invoiceRow.id);
+  });
 
   recordAuditEvent({
     actor,
@@ -539,6 +676,8 @@ export function generateInvoiceXml(
       fileName,
       isValid: validation.isValid,
       errorsCount: validation.errors.length,
+      errors: validation.errors,
+      derivedLine: context.derivedLine,
       version: invoiceRow.sdi_version || 1,
     },
   });
@@ -565,20 +704,13 @@ export async function transmitInvoiceToSdi(
   }
 
   const db = getDb();
-  const invoiceRow = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(invoiceId, invoiceId) as any;
-  if (!invoiceRow) {
-    throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceId}' not found.`);
-  }
-
-  const lines = db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ?").all(invoiceRow.id) as InvoiceLine[];
-  const detailed: DetailedInvoice = {
-    ...invoiceRow,
-    is_credit_note: Boolean(invoiceRow.is_credit_note),
-    lines,
-  };
+  const context = loadInvoiceForSdi(db, invoiceId);
+  const { row: invoiceRow, invoice: detailed, lines } = context;
 
   const fileName = `IT${ASCENTRA_FISCAL_PROFILE.piva}_${invoiceRow.invoice_number.replace(/\D/g, "").slice(-5) || "00001"}.xml`;
-  const xmlContent = detailed.xml_content || generateFatturaPaXml(detailed);
+  // Always rebuild from current hydrated data; a previously stored invalid XML
+  // must never be sent after the invoice data is corrected.
+  const xmlContent = generateFatturaPaXml(detailed);
   const xmlHash = crypto.createHash("sha256").update(xmlContent).digest("hex");
 
   const result = await adapter.transmit(detailed, xmlContent, fileName);
@@ -588,6 +720,8 @@ export async function transmitInvoiceToSdi(
   const newSdiStatus = result.success ? "accepted" : "rejected";
 
   return withTransaction(() => {
+    persistHydratedInvoiceData(db, context);
+
     // 1. Insert transmission record
     db.prepare(`
       INSERT INTO sdi_transmissions (
@@ -623,7 +757,8 @@ export async function transmitInvoiceToSdi(
           sdi_sent_at = ?,
           sdi_delivered_at = ?,
           sdi_error_code = ?,
-          sdi_error_description = ?
+          sdi_error_description = ?,
+          xml_content = ?
       WHERE id = ?
     `).run(
       newSdiStatus,
@@ -632,6 +767,7 @@ export async function transmitInvoiceToSdi(
       result.success ? now : null,
       result.errorCode || null,
       result.errorMessage || null,
+      xmlContent,
       invoiceRow.id
     );
 
@@ -687,10 +823,7 @@ export async function resubmitInvoiceToSdi(
 
   const updates = typeof updatesOrNotes === "object" ? updatesOrNotes : undefined;
   const db = getDb();
-  const invoiceRow = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(invoiceId, invoiceId) as any;
-  if (!invoiceRow) {
-    throw new ApiError(404, "INVOICE_NOT_FOUND", `Invoice '${invoiceId}' not found.`);
-  }
+  const invoiceRow = loadInvoiceForSdi(db, invoiceId).row;
 
   const currentVersion = Number(invoiceRow.sdi_version || 1);
   const nextVersion = currentVersion + 1;
@@ -703,6 +836,7 @@ export async function resubmitInvoiceToSdi(
           customer_fiscal_code = COALESCE(?, customer_fiscal_code),
           customer_sdi_code = COALESCE(?, customer_sdi_code),
           customer_pec = COALESCE(?, customer_pec),
+          customer_address = COALESCE(?, customer_address),
           sdi_version = ?,
           sdi_status = 'generated'
       WHERE id = ?
@@ -711,6 +845,7 @@ export async function resubmitInvoiceToSdi(
       updates.customer_fiscal_code || null,
       updates.customer_sdi_code || null,
       updates.customer_pec || null,
+      updates.customer_address || null,
       nextVersion,
       invoiceRow.id
     );

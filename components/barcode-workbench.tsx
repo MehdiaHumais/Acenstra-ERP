@@ -19,6 +19,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { Badge, SectionHeader, Surface, statusTone } from "@/components/ui";
+import { Can } from "@/components/access-gate";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { money, number, titleCase } from "@/lib/format";
 import type { Product } from "@/lib/types";
 
@@ -111,6 +113,7 @@ export function BarcodeWorkbench({ products }: ProductBarcodeLookupProps) {
   const [shelfLifeEdit, setShelfLifeEdit] = useState("30");
   const [priceEdit, setPriceEdit] = useState("0.00");
   const [vatEdit, setVatEdit] = useState("10");
+  const [pendingBarcodeDelete, setPendingBarcodeDelete] = useState<BarcodeRow | null>(null);
 
   // Labels tab state
   const [labelSku, setLabelSku] = useState("");
@@ -964,14 +967,16 @@ export function BarcodeWorkbench({ products }: ProductBarcodeLookupProps) {
                     <td><Badge tone="brand">{b.format}</Badge></td>
                     <td>{b.is_primary ? "Primary" : ""}</td>
                     <td className="text-right">
-                      <button
-                        type="button"
-                        onClick={() => removeBarcode(b.id)}
-                        aria-label="Remove barcode"
-                        className="rounded-md border border-border p-1.5 text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <Can permission="products:write" mode="hide">
+                        <button
+                          type="button"
+                          onClick={() => setPendingBarcodeDelete(b)}
+                          aria-label="Remove barcode"
+                          className="rounded-md border border-border p-1.5 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </Can>
                     </td>
                   </tr>
                 ))}
@@ -1024,6 +1029,19 @@ export function BarcodeWorkbench({ products }: ProductBarcodeLookupProps) {
           )}
         </Surface>
       )}
+
+      <ConfirmDialog
+        open={pendingBarcodeDelete !== null}
+        title="Remove barcode?"
+        description={`${pendingBarcodeDelete?.barcode ?? "This barcode"} will no longer resolve to ${pendingBarcodeDelete?.product_name ?? "its product"}. Scanning and label printing need a new barcode.`}
+        confirmLabel="Remove barcode"
+        onCancel={() => setPendingBarcodeDelete(null)}
+        onConfirm={async () => {
+          const barcode = pendingBarcodeDelete;
+          setPendingBarcodeDelete(null);
+          if (barcode) await removeBarcode(barcode.id);
+        }}
+      />
     </div>
   );
 }

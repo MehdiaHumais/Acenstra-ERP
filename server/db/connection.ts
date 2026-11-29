@@ -3,6 +3,7 @@ import path from "node:path";
 import { openSqliteDatabase, SqliteDatabaseSync } from "@/server/db/sqlite-driver";
 import { openPostgresDatabase } from "@/server/db/postgres-driver";
 import { hashPassword } from "@/server/security/crypto";
+import { backfillInvoiceSdiData } from "@/server/db/invoice-sdi-backfill";
 
 /**
  * Production can run on SQLite (default) or on Supabase Postgres. The Postgres
@@ -3269,6 +3270,13 @@ export function getDb(): SqliteDatabaseSync {
         // Table may not exist yet during initial provisioning; migrate script owns it.
       }
     }
+    if (!IS_NEXT_BUILD) {
+      try {
+        backfillInvoiceSdiData(global.__ascentraDbInstance);
+      } catch (err) {
+        console.error("INVOICE SDI BACKFILL ERROR:", err);
+      }
+    }
     (global as any).__ascentraSchemaSynced = true;
     return global.__ascentraDbInstance;
   }
@@ -3927,6 +3935,14 @@ function enforceStartupData(db: SqliteDatabaseSync, dbPath: string): void {
   seedExceptionsAndRecallModule(db);
   seedManagementAndAiModule(db);
   seedStoreMonitoringModule(db);
+
+  // Repair header-only invoices copied from older installs. This is idempotent
+  // and never invents fiscal identifiers.
+  try {
+    backfillInvoiceSdiData(db);
+  } catch (err) {
+    console.error("INVOICE SDI BACKFILL ERROR:", err);
+  }
 }
 
 export function seedFinanceModule(db: SqliteDatabaseSync): void {

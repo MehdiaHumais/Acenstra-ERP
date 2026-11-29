@@ -317,11 +317,11 @@ export function generateInvoiceFromDelivery(
       subtotalCents,
       taxCents,
       paymentTerms,
-      delivery.cust_piva || "08923410961",
-      delivery.cust_fiscal_code || "08923410961",
-      delivery.cust_sdi_code || "SUBM70N",
-      delivery.cust_pec || "customer@pec.it",
-      delivery.cust_address || delivery.delivery_address || "Via Roma 1, Milano",
+      delivery.cust_piva || null,
+      delivery.cust_fiscal_code || null,
+      delivery.cust_sdi_code || null,
+      delivery.cust_pec || null,
+      delivery.cust_address || delivery.delivery_address || null,
       input.notes || `Invoiced against confirmed delivery ${delivery.delivery_reference || delivery.id}`
     );
 

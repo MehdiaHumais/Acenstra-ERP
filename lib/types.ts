@@ -677,6 +677,8 @@ export interface DetailedInvoice {
   customer_sdi_code?: string | null;
   customer_pec?: string | null;
   customer_address?: string | null;
+  customer_postal_code?: string | null;
+  customer_country?: string | null;
   notes?: string | null;
   sdi_sent_at?: string | null;
   sdi_delivered_at?: string | null;
