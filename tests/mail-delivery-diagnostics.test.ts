@@ -17,7 +17,7 @@ process.env.SMTP_SECURE = "starttls";
 process.env.SMTP_FROM_EMAIL = "probe-from@example.local";
 
 import { GET as getHealth } from "@/app/health/route";
-import { classifyMailError } from "@/server/services/mail.service";
+import { classifyMailError, smtpTransportCandidates } from "@/server/services/mail.service";
 import { createInvitation } from "@/server/services/user-onboarding.service";
 import { ensureRbacConfig, type AuthenticatedUser } from "@/server/security/auth";
 
@@ -42,8 +42,40 @@ describe("SMTP failure diagnostics", () => {
     assert.equal(classifyMailError("535 Invalid login: username and password").code, "smtp_auth_failed");
     assert.equal(classifyMailError("connect ECONNREFUSED 10.0.0.5:587").code, "smtp_unreachable");
     assert.equal(classifyMailError("self signed certificate").code, "smtp_tls_error");
+    assert.equal(classifyMailError("wrong version number").code, "smtp_tls_error");
     assert.equal(classifyMailError("550 mailbox unavailable").code, "smtp_recipient_rejected");
     assert.equal(classifyMailError("").code, "smtp_unknown_error");
+  });
+
+  it("derives implicit TLS from port 465 and safely falls back to STARTTLS on 587", () => {
+    const originalPort = process.env.SMTP_PORT;
+    const originalSecure = process.env.SMTP_SECURE;
+    try {
+      process.env.SMTP_PORT = "465";
+      delete process.env.SMTP_SECURE;
+      const on465 = smtpTransportCandidates();
+      assert.equal(on465[0]?.port, 465);
+      assert.equal(on465[0]?.secure, true);
+      assert.equal(on465[0]?.requireTLS, false);
+      assert.ok(on465.some((c) => c.port === 587 && c.secure === false && c.requireTLS === true));
+
+      // A mistaken starttls override on 465 is corrected rather than sent broken.
+      process.env.SMTP_SECURE = "starttls";
+      assert.equal(smtpTransportCandidates()[0]?.secure, true);
+
+      process.env.SMTP_PORT = "587";
+      process.env.SMTP_SECURE = "auto";
+      const on587 = smtpTransportCandidates();
+      assert.equal(on587[0]?.port, 587);
+      assert.equal(on587[0]?.secure, false);
+      assert.equal(on587[0]?.requireTLS, true);
+      assert.ok(on587.some((c) => c.port === 465 && c.secure === true && c.requireTLS === false));
+    } finally {
+      if (originalPort === undefined) delete process.env.SMTP_PORT;
+      else process.env.SMTP_PORT = originalPort;
+      if (originalSecure === undefined) delete process.env.SMTP_SECURE;
+      else process.env.SMTP_SECURE = originalSecure;
+    }
   });
 
   it("never echoes raw SMTP text, hosts, usernames or passwords to clients", () => {

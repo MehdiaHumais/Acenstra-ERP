@@ -3,7 +3,8 @@
  *
  * PROVIDER: smtp config comes from environment variables only — nothing is hard-coded.
  *   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
- *   SMTP_SECURE                    "ssl" (port 465 implicit TLS) | "starttls" (default, port 589/587-style STARTTLS)
+ *   SMTP_SECURE                    "auto" (default: 465 => implicit TLS, 587 => STARTTLS) |
+ *                                  "ssl" (implicit TLS) | "starttls" | "none" (no TLS)
  *   SMTP_FROM_NAME                 e.g. Ascentra Global Ltd
  *   SMTP_FROM_EMAIL                e.g. support@britsyncai.com
  *   SMTP_TLS_BYPASS_INVALID_CERT   "1" to skip certificate verification (last-resort accommodation for
@@ -11,33 +12,162 @@
  */
 import nodemailer, { type Transporter } from "nodemailer";
 
-let cached: Transporter | null = null;
+const DEFAULT_SMTP_PORT = 587;
+const IMPLICIT_TLS_PORT = 465;
+
+export interface SmtpTransportOptions {
+  host: string;
+  port: number;
+  secure: boolean;
+  requireTLS: boolean;
+}
+
+type SecureMode = "auto" | "ssl" | "starttls" | "none";
+
+let verifiedTransport: { key: string; transporter: Transporter } | null = null;
 
 export function smtpConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS);
 }
 
-function transporter(): Transporter {
-  if (cached) return cached;
-  const host = process.env.SMTP_HOST!.trim();
-  const port = Number(process.env.SMTP_PORT?.trim() || "587");
-  const secure = (process.env.SMTP_SECURE ?? "starttls").toLowerCase() === "ssl";
-  const bypass = process.env.SMTP_TLS_BYPASS_INVALID_CERT === "1";
-  cached = nodemailer.createTransport({
+function parseSmtpPort(raw?: string): number {
+  const value = Number((raw ?? "").trim());
+  return Number.isInteger(value) && value > 0 && value <= 65535 ? value : DEFAULT_SMTP_PORT;
+}
+
+function parseSecureMode(raw?: string): SecureMode {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (!value || value === "auto") return "auto";
+  if (["ssl", "tls", "true", "1", "implicit", "implicittls"].includes(value)) return "ssl";
+  if (["none", "plain", "false", "0", "off", "disabled"].includes(value)) return "none";
+  return "starttls";
+}
+
+function transportOptions(host: string, port: number, mode: SecureMode): SmtpTransportOptions {
+  // Port 465 is implicit TLS by definition. STARTTLS on 465 is a broken
+  // combination seen in several deployment setups, so correct it here.
+  const secure = port === IMPLICIT_TLS_PORT || mode === "ssl";
+  return {
     host,
     port,
     secure,
-    ...(secure ? {} : { requireTLS: true }),
+    requireTLS: !secure && mode !== "none",
+  };
+}
+
+function transportKey(options: SmtpTransportOptions): string {
+  // Internal cache key only — never logged or returned to a client.
+  return `${options.host}:${options.port}:${options.secure ? "ssl" : options.requireTLS ? "starttls" : "plain"}`;
+}
+
+/**
+ * Candidate transports in priority order. The configured mode is tried first;
+ * the other standard submission mode is used only as a verified fallback.
+ * Verification happens before sendMail, so a fallback can never duplicate an
+ * invitation that was already accepted by the mail server.
+ */
+export function smtpTransportCandidates(): SmtpTransportOptions[] {
+  if (!smtpConfigured()) return [];
+  const host = process.env.SMTP_HOST!.trim();
+  const port = parseSmtpPort(process.env.SMTP_PORT);
+  const mode = parseSecureMode(process.env.SMTP_SECURE);
+  const configured = transportOptions(host, port, mode);
+
+  if (mode === "none") return [configured];
+
+  const fallbacks =
+    port === IMPLICIT_TLS_PORT
+      ? [transportOptions(host, DEFAULT_SMTP_PORT, "starttls")]
+      : [
+          transportOptions(host, IMPLICIT_TLS_PORT, "ssl"),
+          ...(port === DEFAULT_SMTP_PORT ? [] : [transportOptions(host, DEFAULT_SMTP_PORT, "starttls")]),
+        ];
+
+  const seen = new Set<string>();
+  return [configured, ...fallbacks].filter((candidate) => {
+    const key = transportKey(candidate);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function createTransport(options: SmtpTransportOptions): Transporter {
+  const bypass = process.env.SMTP_TLS_BYPASS_INVALID_CERT === "1";
+  return nodemailer.createTransport({
+    host: options.host,
+    port: options.port,
+    secure: options.secure,
+    ...(options.requireTLS ? { requireTLS: true } : {}),
     auth: {
       user: process.env.SMTP_USER!.trim(),
       pass: process.env.SMTP_PASS!,
     },
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
+    connectionTimeout: 12000,
+    greetingTimeout: 12000,
     socketTimeout: 20000,
     tls: { rejectUnauthorized: !bypass },
   });
-  return cached;
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  return String(err ?? "");
+}
+
+async function findWorkingTransport(): Promise<{
+  transporter: Transporter | null;
+  failures: MailFailure[];
+}> {
+  const candidates = smtpTransportCandidates();
+  if (candidates.length === 0) {
+    return { transporter: null, failures: [classifyMailError("SMTP not configured")] };
+  }
+  const key = candidates.map(transportKey).join("|");
+  if (verifiedTransport?.key === key) {
+    return { transporter: verifiedTransport.transporter, failures: [] };
+  }
+
+  const failures: MailFailure[] = [];
+  for (const candidate of candidates) {
+    const transporter = createTransport(candidate);
+    try {
+      await transporter.verify();
+      verifiedTransport = { key, transporter };
+      return { transporter, failures };
+    } catch (err) {
+      const failure = classifyMailError(errorMessage(err));
+      failures.push(failure);
+      // Never log the host, user, password or raw provider error here.
+      console.warn(`[mail] SMTP transport verification failed (${failure.code}); trying next transport mode.`);
+    }
+  }
+  verifiedTransport = null;
+  return { transporter: null, failures };
+}
+
+const FAILURE_PRIORITY = [
+  "smtp_auth_failed",
+  "smtp_tls_error",
+  "smtp_unreachable",
+  "smtp_recipient_rejected",
+  "smtp_rejected",
+  "smtp_not_configured",
+  "smtp_unknown_error",
+];
+
+function pickFailure(failures: MailFailure[]): MailFailure {
+  for (const code of FAILURE_PRIORITY) {
+    const match = failures.find((failure) => failure.code === code);
+    if (match) return match;
+  }
+  return failures[0] ?? classifyMailError("");
+}
+
+/** Verifies SMTP connectivity/auth without sending a message. Sanitized output only. */
+export async function verifyMailTransport(): Promise<{ ok: boolean; failure?: MailFailure }> {
+  const { transporter, failures } = await findWorkingTransport();
+  return transporter ? { ok: true } : { ok: false, failure: pickFailure(failures) };
 }
 
 export interface MailMessage {
@@ -64,9 +194,9 @@ export function classifyMailError(raw?: string): MailFailure {
     return { code: "smtp_unknown_error", message: "the mail provider rejected the message" };
   }
   const rules: Array<[RegExp, string, string]> = [
-    [/535|534|invalid login|authentication failed|bad credentials|username and password|password authentication/, "smtp_auth_failed", "the mail account login was rejected — check SMTP_USER/SMTP_PASS"],
-    [/enotfound|eai_again|getaddrinfo|econnrefused|econnreset|etimedout|timeout|socket hang up|network is unreachable|bad gateway/, "smtp_unreachable", "the mail server could not be reached — check SMTP_HOST/SMTP_PORT and network access"],
-    [/certificate|self.signed|self signed|tls|ssl|wrong version number|wrong version/, "smtp_tls_error", "the mail server's TLS setup was rejected — check SMTP_SECURE"],
+    [/535|534|invalid login|authentication failed|authentication unsuccessful|invalid credentials|bad credentials|username and password|password authentication/, "smtp_auth_failed", "the mail account login was rejected — check SMTP_USER/SMTP_PASS"],
+    [/certificate|self.signed|self signed|tlsv1|tls|ssl_error|ssl|wrong version number|wrong version|alert handshake failure/, "smtp_tls_error", "the mail server's TLS setup was rejected — check SMTP_SECURE"],
+    [/enotfound|eai_again|getaddrinfo|econn|etimedout|timeout|socket hang up|network is unreachable|bad gateway/, "smtp_unreachable", "the mail server could not be reached — check SMTP_HOST/SMTP_PORT and network access"],
     [/55[0134]|mailbox|recipient|user unknown|no such user|invalid address/, "smtp_recipient_rejected", "the recipient address was rejected by the mail provider"],
     [/smtp not configured/, "smtp_not_configured", "SMTP is not configured on the server"],
     [/quota|sender|from address|5[0-9]{2}|4[0-9]{2}/, "smtp_rejected", "the mail provider rejected the message"],
@@ -86,9 +216,16 @@ export async function sendMail(message: MailMessage): Promise<{ sent: boolean; e
       failure: classifyMailError("SMTP not configured"),
     };
   }
+  const { transporter, failures } = await findWorkingTransport();
+  if (!transporter) {
+    const failure = pickFailure(failures);
+    console.error(`[mail] no usable SMTP transport (${failure.code}); message not sent.`);
+    return { sent: false, error: failure.message, failure };
+  }
+
   const from = `${process.env.SMTP_FROM_NAME ?? "Ascentra Global Ltd"} <${process.env.SMTP_FROM_EMAIL ?? process.env.SMTP_USER}>`;
   try {
-    const info = await transporter().sendMail({
+    const info = await transporter.sendMail({
       from,
       to: message.to,
       subject: message.subject,
@@ -99,10 +236,14 @@ export async function sendMail(message: MailMessage): Promise<{ sent: boolean; e
     console.log(`[mail] delivered to ${message.to} (messageId=${info.messageId}, response=${info.response})`);
     return { sent: true };
   } catch (err) {
-    const msg = (err as Error)?.message ?? String(err);
+    // A verified transport can still fail during DATA. Do not retry with a
+    // different transport here — the message may already have been accepted.
+    verifiedTransport = null;
+    const msg = errorMessage(err);
+    const failure = classifyMailError(msg);
     // Raw error stays in the server log only; callers receive a sanitized hint.
     console.error(`[mail] delivery failed to ${message.to}: ${msg}`);
-    return { sent: false, error: msg, failure: classifyMailError(msg) };
+    return { sent: false, error: failure.message, failure };
   }
 }
 
