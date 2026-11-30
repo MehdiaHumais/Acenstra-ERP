@@ -346,12 +346,12 @@ export function classifyMailError(raw?: string): MailFailure {
   const rules: Array<[RegExp, string, string]> = [
     [/mail_api_http_401|mail_api_http_403|unauthorized|invalid api key|forbidden|535|534|invalid login|authentication failed|authentication unsuccessful|invalid credentials|bad credentials|username and password|password authentication/, "smtp_auth_failed", "the mail account login was rejected — check the mail API key or SMTP_USER/SMTP_PASS"],
     [/mail_api_http_5[0-9]{2}|fetch failed|aborted|mail_from_missing|mail_api_network/, "smtp_unreachable", "the mail API could not be reached — check network access and SMTP_FROM_EMAIL"],
-    [/mail_api_http_4[0-9]{2}|mail_api_rejected/, "smtp_rejected", "the mail provider rejected the message"],
+    [/mail_api_http_4[0-9]{2}|mail_api_rejected/, "smtp_rejected", "the mail provider rejected the message — check the verified sender and recipient"],
     [/certificate|self.signed|self signed|tlsv1|tls|ssl_error|ssl|wrong version number|wrong version|alert handshake failure/, "smtp_tls_error", "the mail server's TLS setup was rejected — check SMTP_SECURE"],
     [/enotfound|eai_again|getaddrinfo|econn|etimedout|timeout|socket hang up|network is unreachable|bad gateway/, "smtp_unreachable", "the mail server could not be reached — check SMTP_HOST/SMTP_PORT and network access"],
     [/55[0134]|mailbox|recipient|user unknown|no such user|invalid address/, "smtp_recipient_rejected", "the recipient address was rejected by the mail provider"],
     [/smtp not configured/, "smtp_not_configured", "SMTP is not configured on the server"],
-    [/quota|sender|from address|5[0-9]{2}|4[0-9]{2}/, "smtp_rejected", "the mail provider rejected the message"],
+    [/quota|sender|from address|5[0-9]{2}|4[0-9]{2}/, "smtp_rejected", "the mail provider rejected the message — check the verified sender and recipient"],
   ];
   for (const [pattern, code, message] of rules) {
     if (pattern.test(text)) return { code, message };
@@ -382,7 +382,9 @@ export async function sendMail(message: MailMessage): Promise<{ sent: boolean; e
 
   const { transporter, failures } = await findWorkingTransport();
   if (!transporter) {
-    const failure = pickFailure(apiFailure ? [apiFailure, ...failures] : failures);
+    // The API is the primary path. If it rejected the message, report that
+    // reason rather than masking it with a later SMTP fallback failure.
+    const failure = apiFailure ?? pickFailure(failures);
     console.error(`[mail] no usable mail transport (${failure.code}); message not sent.`);
     return { sent: false, error: failure.message, failure };
   }

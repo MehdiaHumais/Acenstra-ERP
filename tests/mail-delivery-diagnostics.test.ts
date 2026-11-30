@@ -232,4 +232,26 @@ describe("SMTP failure diagnostics", () => {
       else process.env.SENDGRID_API_KEY = originalKey;
     }
   });
+
+  it("reports the primary API rejection instead of masking it with SMTP fallback failure", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalKey = process.env.BREVO_API_KEY;
+    (globalThis as any).fetch = async () => new Response(null, { status: 400 });
+    process.env.BREVO_API_KEY = "probe-api-key-must-never-leak";
+    try {
+      const result = await sendMail({
+        to: "invitee@example.local",
+        subject: "Invitation",
+        text: "Use your invitation link",
+      });
+      assert.equal(result.sent, false);
+      assert.equal(result.failure?.code, "smtp_rejected");
+      assert.match(result.failure?.message ?? "", /verified sender/);
+      assert.equal(JSON.stringify(result).includes("probe-api-key-must-never-leak"), false);
+    } finally {
+      (globalThis as any).fetch = originalFetch;
+      if (originalKey === undefined) delete process.env.BREVO_API_KEY;
+      else process.env.BREVO_API_KEY = originalKey;
+    }
+  });
 });
