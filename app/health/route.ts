@@ -8,6 +8,9 @@ import { cacheQueue } from "@/server/core/cache-queue";
 import { authorizeRequest, handleApiError } from "@/server/core/http";
 import { mailApiProvider, smtpConfigured } from "@/server/services/mail.service";
 
+// Presence flags and the timestamp must reflect the live runtime, not build time.
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const db = getDb();

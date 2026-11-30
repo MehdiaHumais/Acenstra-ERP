@@ -18,6 +18,7 @@ process.env.SMTP_FROM_EMAIL = "probe-from@example.local";
 
 import { NextRequest } from "next/server";
 import { GET as getHealth } from "@/app/health/route";
+import * as publicHealthRoute from "@/app/api/v1/health/route";
 import { GET as getMailDiagnostics } from "@/app/api/v1/admin/mail/diagnostics/route";
 import {
   classifyMailError,
@@ -103,6 +104,8 @@ describe("SMTP failure diagnostics", () => {
   });
 
   it("exposes only a presence flag for SMTP in the public health response", async () => {
+    // The public /api/v1/health alias must stay dynamic or flags freeze at build time.
+    assert.equal((publicHealthRoute as { dynamic?: string }).dynamic, "force-dynamic");
     const res = await getHealth();
     const body = (await res.json()) as { email?: { smtp_configured?: boolean } };
     assert.equal(res.status, 200);
