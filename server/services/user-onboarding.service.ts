@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import {
   sendMail,
   buildInvitationEmail,
-  smtpConfigured,
+  mailDeliveryConfigured,
   type MailFailure
 } from "@/server/services/mail.service";
 import { getDb, withTransaction } from "@/server/db/connection";
@@ -211,8 +211,8 @@ async function deliverInvitationEmail(
   status: "smtp_sent" | "send_failed" | "smtp_not_configured";
   failure?: MailFailure;
 }> {
-  if (!smtpConfigured()) {
-    console.error("[user-onboarding] SMTP not configured — invitation NOT emailed; link is returned to the admin only.");
+  if (!mailDeliveryConfigured()) {
+    console.error("[user-onboarding] Mail delivery not configured — invitation NOT emailed; link is returned to the admin only.");
     return { status: "smtp_not_configured" };
   }
   const message = buildInvitationEmail({ name, email, inviteUrl, subject, intro });

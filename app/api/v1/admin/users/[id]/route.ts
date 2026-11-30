@@ -9,7 +9,7 @@ import {
 } from "@/server/services/access-control.service";
 import {
   sendMail,
-  smtpConfigured,
+  mailDeliveryConfigured,
   buildAccessChangedEmail,
   type AccessChangeEntry
 } from "@/server/services/mail.service";
@@ -53,7 +53,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       if (body.permissions && body.permissions.length > 0) changes.push({ label: "Custom permissions", before: "Custom", after: `${body.permissions.length} grant(s)/deny(ies) updated` });
       if (body.scopes) changes.push({ label: "Data scopes", before: "Scopes updated", after: "Scopes updated" });
 
-      if (changes.length > 0 && smtpConfigured()) {
+      if (changes.length > 0 && mailDeliveryConfigured()) {
         await sendMail(
           buildAccessChangedEmail({
             name: after.name,

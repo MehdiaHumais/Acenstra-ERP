@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import { getDb, withTransaction } from "@/server/db/connection";
 import { ApiError } from "@/server/core/http";
 import { hashPassword, revokeAllUserRefreshTokens } from "@/server/security/crypto";
-import { sendMail, smtpConfigured } from "@/server/services/mail.service";
+import { sendMail, mailDeliveryConfigured } from "@/server/services/mail.service";
 import { recordAuditEvent } from "@/server/security/auth";
 
 const AUTH_SECRET =
@@ -72,7 +72,7 @@ export async function requestPasswordReset(
 
   const baseUrl = (process.env.NEXT_PUBLIC_APP_URL ?? "http://127.0.0.1:3001").replace(/\/$/, "");
   const url = `${baseUrl}/reset-password?token=${rawToken}`;
-  if (smtpConfigured()) {
+  if (mailDeliveryConfigured()) {
     await sendMail({
       to: target.email,
       subject: "Reset your Ascentra ERP password",

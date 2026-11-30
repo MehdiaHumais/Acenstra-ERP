@@ -30,9 +30,46 @@ export function smtpConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS);
 }
 
-function parseSmtpPort(raw?: string): number {
-  const value = Number((raw ?? "").trim());
-  return Number.isInteger(value) && value > 0 && value <= 65535 ? value : DEFAULT_SMTP_PORT;
+/** Accept a bare hostname, smtp:// URL, or host:port without leaking it in logs. */
+function splitSmtpHostPort(rawHost?: string): { host: string; port: number | null } {
+  let value = (rawHost ?? "").trim();
+  value = value.replace(/^smtps?:\/\//i, "").replace(/[/?#].*$/, "");
+  let embeddedPort: number | null = null;
+
+  const ipv6 = value.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (ipv6) {
+    value = ipv6[1];
+    embeddedPort = ipv6[2] ? Number(ipv6[2]) : null;
+  } else {
+    const lastColon = value.lastIndexOf(":");
+    if (lastColon > 0 && /^\d+$/.test(value.slice(lastColon + 1))) {
+      embeddedPort = Number(value.slice(lastColon + 1));
+      value = value.slice(0, lastColon);
+    }
+  }
+
+  return {
+    host: value.replace(/\.$/, ""),
+    port: embeddedPort && embeddedPort > 0 && embeddedPort <= 65535 ? embeddedPort : null,
+  };
+}
+
+function parseSmtpPort(raw?: string, embedded?: number | null): number {
+  const fromEnv = Number((raw ?? "").trim());
+  if (Number.isInteger(fromEnv) && fromEnv > 0 && fromEnv <= 65535) return fromEnv;
+  if (embedded && embedded > 0 && embedded <= 65535) return embedded;
+  return DEFAULT_SMTP_PORT;
+}
+
+/** Presence-only flag: detects a placeholder host without revealing the value. */
+export function smtpHostLooksPlaceholder(): boolean {
+  const { host } = splitSmtpHostPort(process.env.SMTP_HOST);
+  return (
+    !host ||
+    /example\.(com|net|org|local|test)|localhost|127\.0\.0\.1|0\.0\.0\.0|smtp-host|your[-_]?smtp|changeme|placeholder|replace[-_]?me/i.test(
+      host
+    )
+  );
 }
 
 function parseSecureMode(raw?: string): SecureMode {
@@ -68,8 +105,9 @@ function transportKey(options: SmtpTransportOptions): string {
  */
 export function smtpTransportCandidates(): SmtpTransportOptions[] {
   if (!smtpConfigured()) return [];
-  const host = process.env.SMTP_HOST!.trim();
-  const port = parseSmtpPort(process.env.SMTP_PORT);
+  const endpoint = splitSmtpHostPort(process.env.SMTP_HOST);
+  const host = endpoint.host;
+  const port = parseSmtpPort(process.env.SMTP_PORT, endpoint.port);
   const mode = parseSecureMode(process.env.SMTP_SECURE);
   const configured = transportOptions(host, port, mode);
 
@@ -118,23 +156,24 @@ function errorMessage(err: unknown): string {
 async function findWorkingTransport(): Promise<{
   transporter: Transporter | null;
   failures: MailFailure[];
+  attempted: number;
 }> {
   const candidates = smtpTransportCandidates();
   if (candidates.length === 0) {
-    return { transporter: null, failures: [classifyMailError("SMTP not configured")] };
+    return { transporter: null, failures: [classifyMailError("SMTP not configured")], attempted: 0 };
   }
   const key = candidates.map(transportKey).join("|");
   if (verifiedTransport?.key === key) {
-    return { transporter: verifiedTransport.transporter, failures: [] };
+    return { transporter: verifiedTransport.transporter, failures: [], attempted: 0 };
   }
 
   const failures: MailFailure[] = [];
-  for (const candidate of candidates) {
-    const transporter = createTransport(candidate);
+  for (let i = 0; i < candidates.length; i += 1) {
+    const transporter = createTransport(candidates[i]);
     try {
       await transporter.verify();
       verifiedTransport = { key, transporter };
-      return { transporter, failures };
+      return { transporter, failures, attempted: i + 1 };
     } catch (err) {
       const failure = classifyMailError(errorMessage(err));
       failures.push(failure);
@@ -143,7 +182,7 @@ async function findWorkingTransport(): Promise<{
     }
   }
   verifiedTransport = null;
-  return { transporter: null, failures };
+  return { transporter: null, failures, attempted: candidates.length };
 }
 
 const FAILURE_PRIORITY = [
@@ -165,9 +204,120 @@ function pickFailure(failures: MailFailure[]): MailFailure {
 }
 
 /** Verifies SMTP connectivity/auth without sending a message. Sanitized output only. */
-export async function verifyMailTransport(): Promise<{ ok: boolean; failure?: MailFailure }> {
-  const { transporter, failures } = await findWorkingTransport();
-  return transporter ? { ok: true } : { ok: false, failure: pickFailure(failures) };
+export async function verifyMailTransport(): Promise<{ ok: boolean; failure?: MailFailure; attempted: number }> {
+  const { transporter, failures, attempted } = await findWorkingTransport();
+  return transporter
+    ? { ok: true, attempted }
+    : { ok: false, failure: pickFailure(failures), attempted };
+}
+
+export type MailApiProvider = "resend" | "sendgrid" | "brevo" | "postmark";
+
+interface MailApiConfig {
+  provider: MailApiProvider;
+  key: string;
+}
+
+/**
+ * HTTP API delivery is the reliable path on platforms that block outbound SMTP.
+ * Explicit provider keys win; otherwise the SMTP password is reused only for
+ * providers where it is the API key (Resend, SendGrid, Postmark).
+ */
+export function resolveMailApi(): MailApiConfig | null {
+  const explicit: Array<[MailApiProvider, string | undefined]> = [
+    ["resend", process.env.RESEND_API_KEY],
+    ["sendgrid", process.env.SENDGRID_API_KEY],
+    ["brevo", process.env.BREVO_API_KEY],
+    ["postmark", process.env.POSTMARK_SERVER_TOKEN],
+  ];
+  for (const [provider, raw] of explicit) {
+    const key = (raw ?? "").trim();
+    if (key) return { provider, key };
+  }
+
+  if (!smtpConfigured()) return null;
+  const host = splitSmtpHostPort(process.env.SMTP_HOST).host.toLowerCase();
+  const key = process.env.SMTP_PASS!;
+  if (host.includes("resend")) return { provider: "resend", key };
+  if (host.includes("sendgrid")) return { provider: "sendgrid", key };
+  if (host.includes("postmark")) return { provider: "postmark", key };
+  return null;
+}
+
+export function mailApiProvider(): MailApiProvider | null {
+  return resolveMailApi()?.provider ?? null;
+}
+
+export function mailDeliveryConfigured(): boolean {
+  return smtpConfigured() || resolveMailApi() !== null;
+}
+
+function mailFrom(): { email: string; name: string } {
+  return {
+    email: (process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || "").trim(),
+    name: (process.env.SMTP_FROM_NAME || "Ascentra Global Ltd").trim(),
+  };
+}
+
+async function sendViaHttpApi(api: MailApiConfig, message: MailMessage): Promise<void> {
+  const from = mailFrom();
+  if (!from.email) throw new Error("MAIL_FROM_MISSING");
+
+  let url: string;
+  let headers: Record<string, string>;
+  let body: unknown;
+
+  switch (api.provider) {
+    case "resend":
+      url = "https://api.resend.com/emails";
+      headers = { Authorization: `Bearer ${api.key}`, "Content-Type": "application/json" };
+      body = { from: `${from.name} <${from.email}>`, to: [message.to], subject: message.subject, text: message.text, ...(message.html ? { html: message.html } : {}) };
+      break;
+    case "sendgrid":
+      url = "https://api.sendgrid.com/v3/mail/send";
+      headers = { Authorization: `Bearer ${api.key}`, "Content-Type": "application/json" };
+      body = {
+        personalizations: [{ to: [{ email: message.to }] }],
+        from: { email: from.email, name: from.name },
+        subject: message.subject,
+        content: [
+          { type: "text/plain", value: message.text },
+          ...(message.html ? [{ type: "text/html", value: message.html }] : []),
+        ],
+      };
+      break;
+    case "brevo":
+      url = "https://api.brevo.com/v3/smtp/email";
+      headers = { "api-key": api.key, "Content-Type": "application/json" };
+      body = {
+        sender: { name: from.name, email: from.email },
+        to: [{ email: message.to }],
+        subject: message.subject,
+        textContent: message.text,
+        ...(message.html ? { htmlContent: message.html } : {}),
+      };
+      break;
+    case "postmark":
+      url = "https://api.postmarkapp.com/email";
+      headers = { "X-Postmark-Server-Token": api.key, "Content-Type": "application/json" };
+      body = {
+        From: `${from.name} <${from.email}>`,
+        To: message.to,
+        Subject: message.subject,
+        TextBody: message.text,
+        ...(message.html ? { HtmlBody: message.html } : {}),
+        MessageStream: "outbound",
+      };
+      break;
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`MAIL_API_HTTP_${res.status}`);
 }
 
 export interface MailMessage {
@@ -194,7 +344,9 @@ export function classifyMailError(raw?: string): MailFailure {
     return { code: "smtp_unknown_error", message: "the mail provider rejected the message" };
   }
   const rules: Array<[RegExp, string, string]> = [
-    [/535|534|invalid login|authentication failed|authentication unsuccessful|invalid credentials|bad credentials|username and password|password authentication/, "smtp_auth_failed", "the mail account login was rejected — check SMTP_USER/SMTP_PASS"],
+    [/mail_api_http_401|mail_api_http_403|unauthorized|invalid api key|forbidden|535|534|invalid login|authentication failed|authentication unsuccessful|invalid credentials|bad credentials|username and password|password authentication/, "smtp_auth_failed", "the mail account login was rejected — check the mail API key or SMTP_USER/SMTP_PASS"],
+    [/mail_api_http_5[0-9]{2}|fetch failed|aborted|mail_from_missing|mail_api_network/, "smtp_unreachable", "the mail API could not be reached — check network access and SMTP_FROM_EMAIL"],
+    [/mail_api_http_4[0-9]{2}|mail_api_rejected/, "smtp_rejected", "the mail provider rejected the message"],
     [/certificate|self.signed|self signed|tlsv1|tls|ssl_error|ssl|wrong version number|wrong version|alert handshake failure/, "smtp_tls_error", "the mail server's TLS setup was rejected — check SMTP_SECURE"],
     [/enotfound|eai_again|getaddrinfo|econn|etimedout|timeout|socket hang up|network is unreachable|bad gateway/, "smtp_unreachable", "the mail server could not be reached — check SMTP_HOST/SMTP_PORT and network access"],
     [/55[0134]|mailbox|recipient|user unknown|no such user|invalid address/, "smtp_recipient_rejected", "the recipient address was rejected by the mail provider"],
@@ -208,24 +360,36 @@ export function classifyMailError(raw?: string): MailFailure {
 }
 
 export async function sendMail(message: MailMessage): Promise<{ sent: boolean; error?: string; failure?: MailFailure }> {
-  if (!smtpConfigured()) {
-    console.error("[mail] SMTP not configured — refusing to send. Set SMTP_HOST/SMTP_USER/SMTP_PASS in .env.");
-    return {
-      sent: false,
-      error: "SMTP not configured",
-      failure: classifyMailError("SMTP not configured"),
-    };
+  let apiFailure: MailFailure | undefined;
+  const api = resolveMailApi();
+  if (api) {
+    try {
+      await sendViaHttpApi(api, message);
+      console.log(`[mail] delivered via ${api.provider} API.`);
+      return { sent: true };
+    } catch (err) {
+      apiFailure = classifyMailError(errorMessage(err));
+      // Never log the API key or raw provider response here.
+      console.warn(`[mail] ${api.provider} API delivery failed (${apiFailure.code}); trying SMTP.`);
+    }
   }
+
+  if (!smtpConfigured()) {
+    const failure = apiFailure ?? classifyMailError("SMTP not configured");
+    console.error(`[mail] no mail transport configured (${failure.code}); message not sent.`);
+    return { sent: false, error: failure.message, failure };
+  }
+
   const { transporter, failures } = await findWorkingTransport();
   if (!transporter) {
-    const failure = pickFailure(failures);
-    console.error(`[mail] no usable SMTP transport (${failure.code}); message not sent.`);
+    const failure = pickFailure(apiFailure ? [apiFailure, ...failures] : failures);
+    console.error(`[mail] no usable mail transport (${failure.code}); message not sent.`);
     return { sent: false, error: failure.message, failure };
   }
 
   const from = `${process.env.SMTP_FROM_NAME ?? "Ascentra Global Ltd"} <${process.env.SMTP_FROM_EMAIL ?? process.env.SMTP_USER}>`;
   try {
-    const info = await transporter.sendMail({
+    await transporter.sendMail({
       from,
       to: message.to,
       subject: message.subject,
@@ -233,16 +397,15 @@ export async function sendMail(message: MailMessage): Promise<{ sent: boolean; e
       html: message.html,
       replyTo: process.env.SMTP_FROM_EMAIL ?? process.env.SMTP_USER,
     });
-    console.log(`[mail] delivered to ${message.to} (messageId=${info.messageId}, response=${info.response})`);
+    console.log("[mail] delivered via verified SMTP transport.");
     return { sent: true };
   } catch (err) {
     // A verified transport can still fail during DATA. Do not retry with a
     // different transport here — the message may already have been accepted.
     verifiedTransport = null;
-    const msg = errorMessage(err);
-    const failure = classifyMailError(msg);
-    // Raw error stays in the server log only; callers receive a sanitized hint.
-    console.error(`[mail] delivery failed to ${message.to}: ${msg}`);
+    const failure = classifyMailError(errorMessage(err));
+    // Only the sanitized code is logged; raw provider errors can contain secrets.
+    console.error(`[mail] SMTP delivery failed (${failure.code}); message not sent.`);
     return { sent: false, error: failure.message, failure };
   }
 }

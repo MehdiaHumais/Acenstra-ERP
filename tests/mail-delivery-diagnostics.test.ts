@@ -16,8 +16,18 @@ process.env.SMTP_PASS = "probe-secret-must-never-leak";
 process.env.SMTP_SECURE = "starttls";
 process.env.SMTP_FROM_EMAIL = "probe-from@example.local";
 
+import { NextRequest } from "next/server";
 import { GET as getHealth } from "@/app/health/route";
-import { classifyMailError, smtpTransportCandidates } from "@/server/services/mail.service";
+import { GET as getMailDiagnostics } from "@/app/api/v1/admin/mail/diagnostics/route";
+import {
+  classifyMailError,
+  mailApiProvider,
+  sendMail,
+  smtpHostLooksPlaceholder,
+  smtpTransportCandidates
+} from "@/server/services/mail.service";
+import { getDb } from "@/server/db/connection";
+import { signAccessToken } from "@/server/security/crypto";
 import { createInvitation } from "@/server/services/user-onboarding.service";
 import { ensureRbacConfig, type AuthenticatedUser } from "@/server/security/auth";
 
@@ -117,5 +127,106 @@ describe("SMTP failure diagnostics", () => {
     const serialized = JSON.stringify(result);
     assert.equal(serialized.includes("probe-secret-must-never-leak"), false);
     assert.equal(serialized.includes("probe-user@example.local"), false);
+  });
+
+  it("normalizes smtp:// and host:port values before choosing a transport", () => {
+    const originalHost = process.env.SMTP_HOST;
+    const originalPort = process.env.SMTP_PORT;
+    try {
+      process.env.SMTP_HOST = "smtp://smtp.example.local:465/";
+      delete process.env.SMTP_PORT;
+      const candidates = smtpTransportCandidates();
+      assert.equal(candidates[0]?.port, 465);
+      assert.equal(candidates[0]?.secure, true);
+      assert.equal(smtpHostLooksPlaceholder(), true);
+    } finally {
+      if (originalHost === undefined) delete process.env.SMTP_HOST;
+      else process.env.SMTP_HOST = originalHost;
+      if (originalPort === undefined) delete process.env.SMTP_PORT;
+      else process.env.SMTP_PORT = originalPort;
+    }
+  });
+
+  it("keeps admin mail diagnostics sanitized and permission-gated", async () => {
+    const url = "http://localhost/api/v1/admin/mail/diagnostics";
+    const unauth = await getMailDiagnostics(new NextRequest(url));
+    assert.equal(unauth.status, 401);
+
+    ensureRbacConfig();
+    const row = getDb()
+      .prepare("SELECT id, email, role FROM users WHERE role = 'super_admin' LIMIT 1")
+      .get() as { id: string; email: string; role: string };
+    assert.ok(row, "expected a seeded super_admin for the diagnostic route test");
+    const token = await signAccessToken({ sub: row.id, role: row.role, email: row.email });
+    const res = await getMailDiagnostics(
+      new NextRequest(url, { headers: { Authorization: `Bearer ${token}` } })
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      smtp_configured?: boolean;
+      api_provider?: string | null;
+      host_looks_placeholder?: boolean;
+      ok?: boolean;
+      attempted?: number;
+    };
+    assert.equal(body.smtp_configured, true);
+    assert.equal(body.api_provider, null);
+    assert.equal(body.host_looks_placeholder, true);
+    assert.equal(body.ok, false);
+    assert.ok((body.attempted ?? 0) >= 1);
+    const serialized = JSON.stringify(body);
+    assert.equal(serialized.includes("probe-user@example.local"), false);
+    assert.equal(serialized.includes("probe-secret-must-never-leak"), false);
+    assert.equal(serialized.includes("127.0.0.1"), false);
+  });
+
+  it("delivers through an HTTP mail API when SMTP egress is blocked", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalKey = process.env.RESEND_API_KEY;
+    const calls: Array<{ url: string; auth: string }> = [];
+    (globalThis as any).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      calls.push({ url: String(input), auth: headers.get("authorization") ?? "" });
+      return new Response(null, { status: 200 });
+    };
+    process.env.RESEND_API_KEY = "probe-api-key-must-never-leak";
+    try {
+      assert.equal(mailApiProvider(), "resend");
+      const result = await sendMail({
+        to: "invitee@example.local",
+        subject: "Invitation",
+        text: "Use your invitation link",
+      });
+      assert.equal(result.sent, true);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]?.url, "https://api.resend.com/emails");
+      assert.ok(calls[0]?.auth.includes("probe-api-key-must-never-leak"));
+      assert.equal(JSON.stringify(result).includes("probe-api-key-must-never-leak"), false);
+    } finally {
+      (globalThis as any).fetch = originalFetch;
+      if (originalKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = originalKey;
+    }
+  });
+
+  it("classifies HTTP mail API auth failures without leaking the key", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalKey = process.env.SENDGRID_API_KEY;
+    (globalThis as any).fetch = async () => new Response(null, { status: 401 });
+    process.env.SENDGRID_API_KEY = "probe-api-key-must-never-leak";
+    try {
+      const result = await sendMail({
+        to: "invitee@example.local",
+        subject: "Invitation",
+        text: "Use your invitation link",
+      });
+      assert.equal(result.sent, false);
+      assert.equal(result.failure?.code, "smtp_auth_failed");
+      assert.equal(JSON.stringify(result).includes("probe-api-key-must-never-leak"), false);
+    } finally {
+      (globalThis as any).fetch = originalFetch;
+      if (originalKey === undefined) delete process.env.SENDGRID_API_KEY;
+      else process.env.SENDGRID_API_KEY = originalKey;
+    }
   });
 });

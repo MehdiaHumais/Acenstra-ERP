@@ -19,7 +19,7 @@ import type { SqlPrimitive } from "@/server/db/sqlite-driver";
 import { ApiError } from "@/server/core/http";
 import {
   sendMail,
-  smtpConfigured,
+  mailDeliveryConfigured,
   buildAccessApprovedEmail,
 } from "@/server/services/mail.service";
 import { createManualUser } from "@/server/services/user-onboarding.service";
@@ -129,7 +129,7 @@ function adminNotificationEmails(): string[] {
 }
 
 async function notifyAdmins(req: AccessRequestSummary): Promise<void> {
-  if (!smtpConfigured()) {
+  if (!mailDeliveryConfigured()) {
     console.warn("[access-request] SMTP not configured — admin notification not sent.");
     return;
   }
@@ -157,7 +157,7 @@ async function notifyAdmins(req: AccessRequestSummary): Promise<void> {
 }
 
 async function notifyApplicant(req: AccessRequestSummary, subject: string, body: string): Promise<"smtp_sent" | "send_failed" | "smtp_not_configured"> {
-  if (!smtpConfigured()) {
+  if (!mailDeliveryConfigured()) {
     console.warn("[access-request] SMTP not configured — applicant notification not sent.");
     return "smtp_not_configured";
   }
@@ -411,7 +411,7 @@ export async function reviewAccessRequest(
       loginUrl,
     });
     let emailDelivery: "smtp_sent" | "send_failed" | "smtp_not_configured";
-    if (!smtpConfigured()) {
+    if (!mailDeliveryConfigured()) {
       console.warn("[access-request] SMTP not configured — approval email not sent.");
       emailDelivery = "smtp_not_configured";
     } else {

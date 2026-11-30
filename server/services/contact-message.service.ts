@@ -14,7 +14,7 @@ import {
 } from "@/server/security/auth";
 import {
   sendMail,
-  smtpConfigured,
+  mailDeliveryConfigured,
 } from "@/server/services/mail.service";
 import { notifyUser, notifyUsersWithPermission } from "@/server/services/notification.service";
 
@@ -88,7 +88,7 @@ function adminNotificationEmails(): string[] {
 }
 
 async function notifyAdminsOfMessage(msg: ContactMessageSummary): Promise<void> {
-  if (!smtpConfigured()) {
+  if (!mailDeliveryConfigured()) {
     console.warn("[contact] SMTP not configured — admin notification not sent.");
     return;
   }
@@ -258,7 +258,7 @@ export async function replyToContactMessage(
     href: "/contact",
     severity: "info",
   });
-  if (smtpConfigured()) {
+  if (mailDeliveryConfigured()) {
     await sendMail({
       to: row.user_email,
       subject: `Re: ${row.subject} — reply from Ascentra ERP Administration`,
@@ -337,7 +337,7 @@ export function createAdminMessageToUser(
     href: "/contact",
     severity: "info",
   });
-  if (smtpConfigured()) {
+  if (mailDeliveryConfigured()) {
     void sendMail({
       to: target.email,
       subject: `Message from Ascentra ERP Administration — ${subject}`,
