@@ -1,256 +1,153 @@
-# Ascentra Food Distribution ERP — Project Report
+# Ascentra Food Distribution ERP
 
-**Prepared:** 30 November 2026  
-**Version:** 1.0.0  
-**Status:** Deployed and operational; invitation email delivery is working locally via Resend and is pending deployed-environment configuration.
+**Project report — 30 November 2026**  
+**Version:** 1.0.0
 
-## 1. Important links
+## Links
 
-| Item | Link |
+| What | Link |
 | --- | --- |
 | Repository | <https://github.com/MehdiaHumais/Acenstra-ERP.git> |
-| Deployed application | <https://ascentra-erp.britsyncai.com> |
-| Public health probe | <https://ascentra-erp.britsyncai.com/api/v1/health> |
-| Version probe | <https://ascentra-erp.britsyncai.com/api/version> |
+| Live app | <https://ascentra-erp.britsyncai.com> |
+| Health check | <https://ascentra-erp.britsyncai.com/api/v1/health> |
+| Build version | <https://ascentra-erp.britsyncai.com/api/version> |
 
-Do not commit or share `.env`, API keys, database credentials, or the Supabase hostname.
+Never commit `.env` files, API keys, database credentials, or the Supabase host.
 
-## 2. What the project is
+## What this project is
 
-Ascentra is an AI-powered food distribution ERP for Ascentra Global Ltd. It covers the full operating chain:
+Ascentra is a food distribution ERP for Ascentra Global Ltd. It handles the whole operation in one app: orders, warehouse work, stock, traceability, deliveries, finance, stores, and management reporting.
 
-- customer orders and credit control,
-- B2B customer portal and store monitoring,
-- warehouse receiving, put-away, picking and dispatch,
-- FEFO stock intelligence, shelf-life control and traceability,
-- HACCP/CAPA quality gates and recall readiness,
-- refrigerated delivery management,
-- invoicing and the Italian SdI/FatturaPA adapter,
-- management analytics and governed AI.
+The UI and API live in the same Next.js project. There is no separate backend service to deploy. The old FastAPI prototype in `backend/` is kept only for reference.
 
-It is a **single Next.js full-stack application**: the React UI and the versioned REST API (`/api/v1/*`) run in the same process, so there is no separate backend service to deploy.
+## What it does
 
-The original FastAPI prototype under `backend/` is kept only as historical reference. The live backend is `app/api/v1`.
+- Takes customer orders, checks credit, and applies contract prices.
+- Receives goods, logs temperatures, runs quality checks, and handles quarantine or rejection.
+- Stores stock by lot and uses real shelf-life data for FEFO allocation.
+- Tracks lots from supplier to customer, including recalls and mass balance.
+- Manages picking, packing, routes, vehicle checks, proof of delivery, and returns.
+- Handles invoices, payments, margins, and the Italian SdI/FatturaPA adapter.
+- Gives store vendors a restricted view of their own purchases and waste.
+- Sends invitations, access-request notices, contact replies, and password resets.
+- Provides a grounded AI assistant and a separate Executive Copilot for management.
 
-## 3. Technology stack
+## How it works
 
-| Layer | Technology |
+1. A user signs in at `/login`. The app sets HttpOnly session cookies.
+2. Middleware checks the session before allowing access to protected pages and APIs.
+3. Pages call `/api/v1/*` routes. Those routes pass work to services in `server/services`.
+4. Services apply RBAC, run the business rules, and write to the database.
+5. The database layer can use SQLite or Supabase/PostgreSQL without changing app code.
+6. Mail goes through SMTP or an HTTP provider, with Resend as the current local provider.
+7. AI answers are grounded in ERP data and never run consequential actions by themselves.
+
+## Stack
+
+| Layer | Used |
 | --- | --- |
-| UI and server | Next.js 14 App Router, React 18, TypeScript |
+| App | Next.js 14, React 18, TypeScript |
 | Styling | Tailwind CSS |
-| API | Versioned REST API under `/api/v1`, plus `/health` and `/api/version` |
-| Database | SQLite via Node 24 `node:sqlite` by default; Supabase/PostgreSQL through a sync bridge |
-| Auth | HttpOnly session cookies, JWT-style access/session tokens, MFA, RBAC |
-| Mail | SMTP with HTTP API fallback: Resend, SendGrid, Brevo or Postmark |
-| Barcode | `jsqr` and `@zxing/library` for image/photo scanning |
-| AI | Grounded, permission-gated assistant and Executive Copilot |
-| Tests | `node:test` + `tsx`, plus an end-to-end API/render suite |
-| Runtime | Node.js 24 LTS or newer |
+| API | `/api/v1/*`, plus `/health` and `/api/version` |
+| Database | SQLite by default; Supabase/PostgreSQL in local `.env` and production |
+| Auth | HttpOnly cookies, MFA, RBAC |
+| Mail | SMTP with Resend/SendGrid/Brevo/Postmark HTTP fallback |
+| Barcode | `jsqr`, `@zxing/library` |
+| Tests | `node:test`, `tsx`, plus an end-to-end suite |
 
-## 4. How it works
+## Access control
 
-### 4.1 Request flow
+User management lives only in `/admin`. That is where invitations, roles, and permissions are handled. Settings does not show Users, Roles, or Permissions.
 
-```mermaid
-flowchart LR
-  A[Browser / mobile browser] --> B[Next.js App Router pages]
-  B --> C[Client components and React state]
-  C --> D[/api/v1 REST routes]
-  D --> E[Middleware: session and route guard]
-  E --> F[Services: domain logic and RBAC]
-  F --> G[(SQLite or Supabase PostgreSQL)]
-  F --> H[Mail: SMTP or Resend/HTTP API]
-  F --> I[AI: grounded ERP assistant]
-```
+Roles include super admin, warehouse manager, picker, driver, finance, sales, QA, store vendor, and CEO. Permissions are checked on the server, not only in the interface.
 
-1. A user signs in through `/login`.
-2. Middleware checks the session cookies and redirects unauthenticated users to `/login`.
-3. Server components and API routes resolve the current user and permissions from the database.
-4. API routes delegate business rules to services under `server/services`.
-5. Services write/read through one synchronous database abstraction.
-6. Sensitive actions are permission-gated and written to the audit trail.
+## Mail delivery
 
-### 4.2 Persistence
+The app tries the configured HTTP mail provider first. Resend is now the local provider. SMTP remains as a fallback, but the app no longer hides a real API rejection behind a later SMTP failure.
 
-The code default is **SQLite**, using `node:sqlite` with WAL mode, foreign keys and `BEGIN IMMEDIATE` transactions. The local `.env` uses `DB_ENGINE="postgres"` against Supabase.
+A sender address must be on a domain verified in the provider account. Locally, mail now uses the verified Resend domain. Diagnostics are available to admins at `/api/v1/admin/mail/diagnostics` and return only sanitized codes.
 
-Both engines sit behind the same synchronous database API:
+## AI
 
-- `server/db/connection.ts` — schema, seeding and SQLite operations,
-- `server/db/postgres-driver.ts` — PostgreSQL worker-thread bridge,
-- `server/db/postgres-worker.cjs` — worker process,
-- `server/db/sql-translate.cjs` — SQLite-to-Postgres SQL translation.
+There are two separate AI surfaces:
 
-`npm run db:migrate:postgres` copies the 109-table schema and demo/data rows into Postgres. It is safe to re-run.
+- `/api/v1/ai/assistant` is the general product assistant.
+- `/api/v1/management/ai/chat` is the Executive Copilot.
 
-### 4.3 Authentication, RBAC and account control
+The Copilot is read-only, conversation-aware, grounded in ERP data, and gated by `ai.recommendations.read`. It does not invent numbers or take actions.
 
-- Sessions are stored in HttpOnly cookies (`ascentra_session`, `ascentra_access`).
-- Roles include `super_admin`, `warehouse_manager`, `picker`, `driver`, `finance`, `sales`, `qa`, `store_vendor` and `ceo`.
-- Permissions are resolved from RBAC configuration, not from client-side state alone.
-- `/admin` is the single access-control hub: user creation, invitations, roles and permissions.
-- Settings does **not** expose Users, Roles or Permissions.
-- “Switch Account” UI was removed; server-side role switching is dev/super-admin only.
-- MFA and forced password change are supported.
+## Main screens
 
-### 4.4 Email delivery
+| Route | Screen |
+| --- | --- |
+| `/` | Overview |
+| `/orders` | Customer orders |
+| `/portal` | B2B customer portal |
+| `/stores` | Store monitoring |
+| `/inventory` | Stock and lots |
+| `/warehouse` | Picking and packing |
+| `/deliveries` | Routes and delivery |
+| `/inbound` | Receiving and quality gate |
+| `/products` | Products and procurement |
+| `/traceability` | Lot history and recall |
+| `/finance` | Invoices and SdI |
+| `/management` | Executive and AI |
+| `/admin` | Administration |
+| `/settings` | Settings and architecture |
 
-Invitation, access-request, contact and password-reset emails use one mail service.
+## Run it locally
 
-Delivery order:
-
-1. Resolve an explicit HTTP provider key: `RESEND_API_KEY`, `SENDGRID_API_KEY`, `BREVO_API_KEY` or `POSTMARK_SERVER_TOKEN`.
-2. If no explicit key exists, reuse `SMTP_PASS` as the API key only when `SMTP_HOST` clearly identifies Resend, SendGrid or Postmark.
-3. Send through the HTTP API first when available; otherwise use SMTP.
-4. Verify the SMTP transport before sending; fallback modes cannot duplicate an email.
-5. Return sanitized failure codes only. Raw provider responses, keys and credentials are never sent to the client.
-
-TLS is derived from the port: `465` means implicit TLS, `587` means STARTTLS. A conflicting `starttls` override on `465` is corrected.
-
-The sender must be on a domain verified in the mail provider account. For Resend, `SMTP_FROM_EMAIL` must use the verified domain.
-
-Admin-only diagnostics are available at `/api/v1/admin/mail/diagnostics`; they return only presence flags and sanitized codes.
-
-### 4.5 Governed AI
-
-There are two distinct AI surfaces:
-
-| Surface | Audience | Behavior |
-| --- | --- | --- |
-| Global assistant `/api/v1/ai/assistant` | Public/demo help | General product guidance; not the Executive Copilot |
-| Executive Copilot `/api/v1/management/ai/chat` | Management | Grounded in real ERP data, read-only, conversation-aware, permission-gated with `ai.recommendations.read` |
-
-The Copilot does not invent operational facts or execute consequential actions. It reuses `askErpAssistant` behind a distinct management route/persona.
-
-### 4.6 Barcode, shelf life and fiscal data
-
-- Barcode photo/scan paths use real decoding; a clear barcode must be detected.
-- Lot expiry defaults to the product's real `shelf_life_days`. Historical `inventory_lots.expiry_date` values are never invented or backfilled.
-- FatturaPA/SdI validation is strict: real fiscal data is required and missing data fails honestly.
-
-## 5. Main modules
-
-| Module | Route | Purpose |
-| --- | --- | --- |
-| Overview | `/` | Command centre and live KPIs |
-| Customer Orders | `/orders` | Contract pricing, credit control, order workflow |
-| B2B Portal | `/portal` | Customer-facing order view |
-| Stores | `/stores` | Store vendor accounts and consumption/waste trends |
-| Warehouse & Inventory | `/inventory` | Stock, lots, reservations, cycle counts |
-| Picking & Packing | `/warehouse` | Pick tasks and pack verification |
-| Loading & Delivery | `/deliveries` | Routes, vehicle checks, POD and exceptions |
-| Inbound & Quality Gate | `/inbound` | ASN, receiving, temperature logs, HACCP/CAPA |
-| Products & Procurement | `/products` | Products, suppliers, RFQ and landed cost |
-| Traceability & Recall | `/traceability` | Lot genealogy, mass balance, quarantine |
-| Finance & SdI | `/finance` | Invoices, payments, margin and SdI adapter |
-| Executive & AI | `/management` | Approval queue and Executive Copilot |
-| Administration | `/admin` | Users, invitations, roles and permissions |
-| Contact Administration | `/contact` | Contact messages |
-| Settings & Architecture | `/settings` | Platform settings, CRM/workforce and architecture |
-
-## 6. Local development
-
-Requirements: Node.js 24+, npm 11+.
+Requirements: Node.js 24+ and npm 11+.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. A fresh production-style local server can be run with:
+Open `http://localhost:3000`.
+
+For a production-style local run:
 
 ```bash
 npm run build
 npm start -- -p 3001
 ```
 
-Important: `next start` does not hot-reload `.env` or code. After changing `.env`, rebuilding, or committing code changes, restart the process. In `next dev`, the first click on an uncompiled route can take several seconds while Next.js compiles it; subsequent clicks are fast.
+`next start` does not hot-reload `.env` or code. After changing either, restart the process. In `next dev`, the first click on a new route can pause while Next.js compiles it; the next click is fast.
 
-Seeded demo accounts are documented in `README.md`. All seeded accounts share the demo password documented there.
+Demo accounts are listed in `README.md`.
 
-Useful commands:
+## Checks
 
 ```bash
-npm run typecheck   # TypeScript, no emit
-npm test            # unit, security and domain tests
-npm run test:e2e    # end-to-end API and page-render tests
-npm run verify      # typecheck + tests + production build
+npm run typecheck
+npm test
+npm run test:e2e
+npm run verify
 ```
 
-## 7. Deployment
-
-The deployed environment runs Supabase/PostgreSQL and is available at:
-
-<https://ascentra-erp.britsyncai.com>
-
-Deployment requirements:
-
-1. Set `DB_ENGINE=postgres` and a pooled PostgreSQL connection string in the environment.
-2. Run `npm run build`.
-3. Start with `npm start` (or the provided Windows launcher scripts).
-4. Set `RESEND_API_KEY` and `SMTP_FROM_EMAIL` in the deployed environment for reliable invitation delivery.
-5. Use a `SMTP_FROM_EMAIL` address on a domain verified in Resend.
-6. Redeploy after environment changes.
-
-Verification endpoints:
-
-```text
-GET /api/v1/health   -> status, database engine, live mail presence flags
-GET /api/version     -> current build id
-```
-
-Public health flags are dynamic, so mail configuration changes are visible immediately after restart/redeploy.
-
-## 8. Verification and current status
-
-Latest pushed commit:
-
-```text
-c4e7763 fix: report primary mail API failure before SMTP fallback
-```
-
-Repository is clean.
-
-Checks completed during the email-delivery work:
+Work completed so far:
 
 - TypeScript typecheck passed.
 - Full test suite passed.
 - Production build passed.
-- Mail diagnostics suite passed.
-- Local invitation delivery verified through the running app: server reported `delivered via resend API`.
+- Mail diagnostics tests passed.
+- Local invitation delivery was tested through the running app and reached Resend.
 - Local health reported `email.api_configured: true`.
-- Mobile password toggle verified at 390px: `44×44` button, centered, no horizontal overflow.
+- Mobile password toggle was checked at 390px with a 44×44 button and no overflow.
 
-Deployed health at report time:
+## Deployment
 
-```json
-{
-  "status": "ok",
-  "database": { "engine": "supabase-postgres", "active_skus": 23 },
-  "email": { "smtp_configured": true, "api_configured": false }
-}
-```
+Production runs on Supabase/PostgreSQL at <https://ascentra-erp.britsyncai.com>.
 
-### Outstanding production item
+To deploy:
 
-Production still reports `email.api_configured: false`. Add `RESEND_API_KEY` and a verified `SMTP_FROM_EMAIL` to the deployed environment, then redeploy. After that, `/api/v1/health` should report:
+1. Set `DB_ENGINE=postgres` and the pooled database URL in the environment.
+2. Set `RESEND_API_KEY` and `SMTP_FROM_EMAIL` using a verified Resend sender.
+3. Run `npm run build`.
+4. Start with `npm start`.
+5. Redeploy whenever environment variables change.
 
-```json
-"email": {
-  "smtp_configured": true,
-  "api_configured": true
-}
-```
+Current production health still reports `email.api_configured: false`. The deployed environment needs the two mail variables above, then a redeploy. After that, `/api/v1/health` should show `api_configured: true`.
 
-If an admin needs to diagnose mail after deployment, use `/api/v1/admin/mail/diagnostics` and share only the sanitized code. Never paste raw keys or provider responses into chat.
-
-## 9. Design principles
-
-- Invitation delivery is the priority and fails honestly with sanitized reasons.
-- RBAC is enforced server-side; `/admin` is the only access-control hub.
-- Global assistant and Executive Copilot remain distinct.
-- AI answers stay grounded, read-only, conversation-aware and permission-gated.
-- Product expiry uses real shelf-life data only.
-- Barcode scans must detect real barcodes.
-- Mobile controls remain tappable and layouts avoid horizontal overflow.
-- Secrets are never printed, committed or echoed to clients.
+If mail needs debugging, use the admin diagnostics endpoint and share only the sanitized code. Do not paste keys into chat.
