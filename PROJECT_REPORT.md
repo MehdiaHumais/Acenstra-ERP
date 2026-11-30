@@ -9,8 +9,6 @@
 | --- | --- |
 | Repository | <https://github.com/MehdiaHumais/Acenstra-ERP.git> |
 | Live app | <https://ascentra-erp.britsyncai.com> |
-| Health check | <https://ascentra-erp.britsyncai.com/api/v1/health> |
-| Build version | <https://ascentra-erp.britsyncai.com/api/version> |
 
 Never commit `.env` files, API keys, database credentials, or the Supabase host.
 
